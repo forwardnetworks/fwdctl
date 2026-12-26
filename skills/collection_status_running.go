@@ -6,10 +6,10 @@ import (
 	"sort"
 	"time"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const (
@@ -20,16 +20,16 @@ const (
 
 // addRunningNow says what a running collection is doing at this instant: for each running NETWORK_COLLECTION task of the network, the devices being collected and the device command each is running right now (Forward's Job progress
 // dialog shows the same). The task comes from the recent tasks when it is there, else from a read filtered on running tasks, because Forward lists the organisation's newest tasks before filtering by network. A failure to read is a limit.
-func addRunningNow(ctx context.Context, s *fwd.Session, networkID string, recent []forward.CollectorTask, detail map[string]any, limits *[]string) {
-	var active []forward.CollectorTask
+func addRunningNow(ctx context.Context, s session.Session, networkID string, recent []domain.CollectorTask, detail map[string]any, limits *[]string) {
+	var active []domain.CollectorTask
 	for _, t := range recent {
-		if t.Type == "NETWORK_COLLECTION" && (t.Status == forward.CollectorTaskRunning || t.Status == forward.CollectorTaskQueued) {
+		if t.Type == "NETWORK_COLLECTION" && (t.Status == domain.CollectorTaskRunning || t.Status == domain.CollectorTaskQueued) {
 			active = append(active, t)
 		}
 	}
 	if len(active) == 0 {
 		lim := int32(50)
-		run, _, err := s.Client.CollectorTasks.List(ctx, forward.CollectorTaskListOptions{NetworkID: networkID, Statuses: []string{forward.CollectorTaskRunning}, Limit: &lim})
+		run, _, err := s.API().CollectorTasks.List(ctx, domain.CollectorTaskListOptions{NetworkID: networkID, Statuses: []string{domain.CollectorTaskRunning}, Limit: &lim})
 		if err != nil {
 			*limits = append(*limits, "the running collector task could not be listed, so the command each device is running is not shown: "+err.Error())
 			return
@@ -48,7 +48,7 @@ func addRunningNow(ctx context.Context, s *fwd.Session, networkID string, recent
 	var out []map[string]any
 	now := time.Now()
 	for _, t := range shownTasks {
-		full, _, err := s.Client.CollectorTasks.GetWithSubTasks(ctx, string(t.ID), runningSubTaskCap)
+		full, _, err := s.API().CollectorTasks.GetWithSubTasks(ctx, string(t.ID), runningSubTaskCap)
 		if err != nil {
 			*limits = append(*limits, fmt.Sprintf("the subtasks of task %s could not be read (it needs permission to view collector task queues): %v", t.ID, err))
 			continue
@@ -57,7 +57,7 @@ func addRunningNow(ctx context.Context, s *fwd.Session, networkID string, recent
 		var devs []map[string]any
 		for _, st := range full.SubTasks {
 			counts[st.Status]++
-			if st.Status != forward.CollectorTaskRunning {
+			if st.Status != domain.CollectorTaskRunning {
 				continue
 			}
 			row := map[string]any{"device": st.Description, "operation": st.Operation}

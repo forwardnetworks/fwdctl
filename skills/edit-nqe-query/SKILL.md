@@ -8,6 +8,7 @@ metadata:
   summary: "save or remove a query"
   maturity: "2"
   class: write
+  placement: "model_ok"
   effect: "org"
   secrets: "false"
   reversible: "true"
@@ -38,7 +39,7 @@ current source (empty when the path is new) and `after` the new one. Show it to 
 
 ## Procedure
 
-1. Check the source offline (`fwdctl nqe lint`). A query with errors is **failed** and is not saved; use `author-nqe-query` to fix it.
+1. Check the source offline (`fwdctl nqe lint`). A query with errors is **failed** and is not saved; use `author-nqe-query` to fix it. A deprecated field or construct (for example `headerMatches.ipv4Dst`, replaced by `ipv4DstSet`) does not stop the save, but the dry run and the apply name each one with Forward's replacement in `limits`: Forward's UI warns about it after the save.
 2. Read what the library holds at the path. Identical source means nothing to do; deleting a path that is not there means nothing to do.
 3. Dry run: return the plan. With `apply: true`: add or delete in the workspace, then commit that path. If the commit fails the draft is removed again.
 4. Read the library back and compare. A library that does not hold the requested state is **failed**, never ok.

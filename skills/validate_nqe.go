@@ -8,17 +8,33 @@ import (
 	"sort"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/model"
+	"github.com/forwardnetworks/fwdctl/modelport"
 	"github.com/forwardnetworks/fwdctl/nqelint"
 	"github.com/forwardnetworks/fwdctl/nqeschema"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const validateNQEName = "validate-nqe-query"
 
-func init() { Register(validateNQEName, validateNQEQuery) }
+func init() { Register(validateNQEName, validateNQEQueryNamed) }
+
+// validateNQEQueryNamed is validate-nqe-query; a saved query that was run by id is named, for its UI link. Inline text names nothing, and
+// neither does a result that says the query was not run.
+func validateNQEQueryNamed(ctx context.Context, s session.Session, raw json.RawMessage) (result.Result, error) {
+	var ran bool
+	r, err := validateNQEQuery(ctx, s, raw, &ran)
+	var in struct {
+		QueryID string `json:"query_id"`
+	}
+	if err == nil && ran && json.Unmarshal(raw, &in) == nil && in.QueryID != "" {
+		r.Names = append(r.Names, model.UIRef{Kind: "nqe_query", IDs: map[string]string{"Q": in.QueryID}})
+	}
+	return r, err
+}
 
 type validateNQEInput struct {
 	NetworkID string `json:"network_id"`
@@ -37,7 +53,8 @@ type validateNQEInput struct {
 
 const maxNQERows = 200
 
-func validateNQEQuery(ctx context.Context, s *fwd.Session, raw json.RawMessage) (result.Result, error) {
+// validateNQEQuery sets *ran once Forward has run the query (it answered with rows or with diagnostics).
+func validateNQEQuery(ctx context.Context, s session.Session, raw json.RawMessage, ran *bool) (result.Result, error) {
 	var in validateNQEInput
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return result.Result{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
@@ -52,13 +69,13 @@ func validateNQEQuery(ctx context.Context, s *fwd.Session, raw json.RawMessage) 
 	if err != nil {
 		return result.Result{}, err
 	}
-	cx := fwd.Context(in.NetworkID, snap)
-	if !fwd.IsReady(snap) {
+	cx := modelport.SnapshotContext(in.NetworkID, snap)
+	if !session.IsReady(snap) {
 		return result.NewUnknown(validateNQEName, "No processed snapshot is available to run the query against", cx,
 			[]string{"no processed snapshot; the query was not run"},
 			result.Options{NextActions: []string{"investigate-collection-failure"}})
 	}
-	sid := fwd.SnapshotIDPtr(snap)
+	sid := session.SnapshotIDPtr(snap)
 	sample := in.SampleRows
 	if sample <= 0 {
 		sample = 5
@@ -78,14 +95,16 @@ func validateNQEQuery(ctx context.Context, s *fwd.Session, raw json.RawMessage) 
 			in.Query = src
 		}
 	}
-	out, err := s.RunNQE(ctx, in.NetworkID, fwd.NQERun{Query: queryTextOrEmpty(in), QueryID: in.QueryID, CommitID: in.CommitID, Parameters: in.Parameters,
-		SnapshotID: fwd.SnapshotID(cx), Limit: sample, Offset: in.Offset})
-	if errors.Is(err, fwd.ErrSnapshotNotReady) {
+	out, err := s.RunNQE(ctx, in.NetworkID, model.NQERun{Query: queryTextOrEmpty(in), QueryID: in.QueryID, CommitID: in.CommitID, Parameters: in.Parameters,
+		SnapshotID: modelport.SnapshotID(cx), Limit: sample, Offset: in.Offset})
+	if errors.Is(err, model.ErrSnapshotNotReady) {
 		return result.NewUnknown(validateNQEName, "The snapshot became unavailable; the query was not run", cx,
 			[]string{err.Error()}, result.Options{})
 	}
-	if diags, msg, ok := fwd.QueryErrors(err); ok {
-		diags = fwd.AnnotateDiagnostics(in.Query, diags)
+	diags, msg, compileErr := session.QueryErrors(err)
+	*ran = err == nil || compileErr
+	if compileErr {
+		diags = model.AnnotateDiagnostics(in.Query, diags)
 		detail := map[string]any{"message": msg, "diagnostics": diags}
 		if offline := nqelint.Lint(in.Query); len(offline) > 0 {
 			detail["offline_lint"] = offline // the same query read by our own parser: syntax errors and deprecations, with 1-based positions
@@ -191,13 +210,16 @@ func validateNQEQuery(ctx context.Context, s *fwd.Session, raw json.RawMessage) 
 	sizes, sizeLimits := nqeFieldSizes(out.Items, in.Offset)
 	limits = append(limits, sizeLimits...)
 	status, finding := result.OK, fmt.Sprintf("The query runs and returned %d row(s)", out.Total)
+	if int64(len(rows)) < out.Total {
+		finding += fmt.Sprintf(" (%d shown from offset %d; page with offset, at most %d a call)", len(rows), in.Offset, maxNQERows)
+	}
 	if len(synth) > 0 {
 		status, finding = result.Failed, fmt.Sprintf("The query runs and returned %d row(s), but they are not valid %s connections: %s", out.Total, in.SyntheticKind, synth[0].Message)
 	}
 	return result.Build(validateNQEName, status, finding,
 		result.Deterministic, cx, result.Options{Limits: limits, Omitted: omitted, NextActions: []string{"check-network-compliance"},
 			Evidence: []result.Evidence{result.NewEvidence(result.EvNQE, "runNqeQuery", sid,
-				map[string]any{"rows": out.Total, "offset": in.Offset, "sample": fwd.Records(rows), "field_sizes": sizes}, fmt.Sprintf("%d row(s)", out.Total))}})
+				map[string]any{"rows": out.Total, "offset": in.Offset, "sample": session.Records(rows), "field_sizes": sizes}, fmt.Sprintf("%d row(s)", out.Total))}})
 }
 
 // schemaHints runs the static schema check. A schema that cannot load is not the query's problem, so it
@@ -225,7 +247,7 @@ type nqeFieldSize struct {
 // nqeFieldSizes measures each record field over the rows the run returned: the largest encoded size per field, the row it was in (0-based, in the whole result) and the room left under
 // Forward's 1,000,000-byte field limit. It sees only the returned rows, and the encoding is the JSON Forward sent, not necessarily Forward's own size measure, so it is an estimate; a field over
 // 50% of the limit is flagged. Only the five largest fields are listed.
-func nqeFieldSizes(items []forward.NQERecord, offset int) ([]nqeFieldSize, []string) {
+func nqeFieldSizes(items []domain.NQERecord, offset int) ([]nqeFieldSize, []string) {
 	best := map[string]*nqeFieldSize{}
 	for i, it := range items {
 		for k, v := range it {

@@ -11,8 +11,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
-	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/cliport"
+	"github.com/forwardnetworks/fwdctl/modelport"
 	"github.com/forwardnetworks/fwdctl/skills"
 )
 
@@ -73,7 +73,7 @@ func (a *app) sourceCmd() *cobra.Command {
 	return c
 }
 
-func sourceApply(ctx context.Context, s *fwd.Session, raw []byte, network string, apply bool, stdout, stderr io.Writer) int {
+func sourceApply(ctx context.Context, s cliport.Session, raw []byte, network string, apply bool, stdout, stderr io.Writer) int {
 	var spec inventorySpec
 	dec := json.NewDecoder(strings.NewReader(string(raw)))
 	dec.DisallowUnknownFields()
@@ -95,7 +95,7 @@ func sourceApply(ctx context.Context, s *fwd.Session, raw []byte, network string
 	for _, group := range [][]map[string]any{spec.Profiles, spec.Credentials, spec.Devices, spec.Endpoints} {
 		for _, it := range group {
 			for k := range it {
-				if fwd.SecretKey(k) && k != "secret_env" && k != "secret_file" {
+				if modelport.SecretKey(k) && k != "secret_env" && k != "secret_file" {
 					fmt.Fprintf(stderr, "error: item %v has a secret-looking field %q: a secret is never in the file; a credential names secret_env or secret_file\n", it["name"], k)
 					return 64
 				}
@@ -153,7 +153,7 @@ func sourceApply(ctx context.Context, s *fwd.Session, raw []byte, network string
 
 type applier struct {
 	ctx   context.Context
-	s     *fwd.Session
+	s     cliport.Session
 	net   string
 	apply bool
 	rows  []applyRow
@@ -170,21 +170,21 @@ type applier struct {
 func (e *applier) load() error {
 	e.cliCred, e.httpCred, e.snmpCred, e.profileID = map[string]string{}, map[string]string{}, map[string]string{}, map[string]string{}
 	e.devices, e.endpoints = map[string]map[string]any{}, map[string]map[string]any{}
-	cli, _, err := e.s.Client.Credentials.ListCLI(e.ctx, e.net)
+	cli, _, err := e.s.API().Credentials.ListCLI(e.ctx, e.net)
 	if err != nil {
 		return err
 	}
 	for _, c := range cli {
 		e.cliCred[c.Name] = c.ID
 	}
-	http, _, err := e.s.Client.Credentials.ListHTTP(e.ctx, e.net)
+	http, _, err := e.s.API().Credentials.ListHTTP(e.ctx, e.net)
 	if err != nil {
 		return err
 	}
 	for _, c := range http {
 		e.httpCred[c.Name] = c.ID
 	}
-	snmp, _, err := e.s.Client.Credentials.ListSNMP(e.ctx, e.net)
+	snmp, _, err := e.s.API().Credentials.ListSNMP(e.ctx, e.net)
 	if err != nil {
 		return err
 	}
@@ -203,12 +203,12 @@ func (e *applier) reload() error {
 	for _, p := range profiles {
 		e.profileID[strings.ToLower(p.Name)] = string(p.ID)
 	}
-	devs, _, err := e.s.Client.ClassicDevices.List(e.ctx, e.net)
+	devs, _, err := e.s.API().ClassicDevices.List(e.ctx, e.net)
 	if err != nil {
 		return err
 	}
 	for _, d := range devs {
-		g, _ := fwd.Generic(d)
+		g, _ := modelport.Generic(d)
 		if m, ok := g.(map[string]any); ok {
 			e.devices[d.Name] = m
 		}
@@ -218,7 +218,7 @@ func (e *applier) reload() error {
 		return err
 	}
 	for _, p := range eps {
-		g, _ := fwd.Generic(p)
+		g, _ := modelport.Generic(p)
 		if m, ok := g.(map[string]any); ok {
 			e.endpoints[p.Name] = m
 		}
@@ -238,7 +238,7 @@ func (e *applier) run(skill string, in map[string]any) (bool, string) {
 	if err != nil {
 		return false, err.Error()
 	}
-	if r.Status != result.OK {
+	if r.Status != cliport.OK {
 		return false, string(r.Status) + ": " + r.Finding
 	}
 	return true, ""
@@ -266,17 +266,17 @@ func (e *applier) do(kind, name, action, skill string, in map[string]any, note .
 }
 
 func (e *applier) refreshCreds() {
-	if cli, _, err := e.s.Client.Credentials.ListCLI(e.ctx, e.net); err == nil {
+	if cli, _, err := e.s.API().Credentials.ListCLI(e.ctx, e.net); err == nil {
 		for _, c := range cli {
 			e.cliCred[c.Name] = c.ID
 		}
 	}
-	if h, _, err := e.s.Client.Credentials.ListHTTP(e.ctx, e.net); err == nil {
+	if h, _, err := e.s.API().Credentials.ListHTTP(e.ctx, e.net); err == nil {
 		for _, c := range h {
 			e.httpCred[c.Name] = c.ID
 		}
 	}
-	if sn, _, err := e.s.Client.Credentials.ListSNMP(e.ctx, e.net); err == nil {
+	if sn, _, err := e.s.API().Credentials.ListSNMP(e.ctx, e.net); err == nil {
 		for _, c := range sn {
 			e.snmpCred[c.Name] = c.ID
 		}

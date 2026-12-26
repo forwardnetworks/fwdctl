@@ -6,8 +6,9 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/modelport"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // bgpFamiliesQuery lists, per device, the BGP address families named in its config: the patterns of a live-checked query for EOS (address-family evpn / ipv4 / rt-membership), IOS, IOS-XE and NX-OS
@@ -77,8 +78,8 @@ func familyMatches(family, want string) bool {
 }
 
 // inventoryBGPFamilies is kind bgp_families: the BGP address families a network runs, read from device config. Without name it counts devices by family and OS; with name (a family) it lists the devices running it.
-func inventoryBGPFamilies(ctx context.Context, s *fwd.Session, in inventoryInput, cx result.Context, limits []string) (result.Result, error) {
-	sid := fwd.SnapshotID(cx)
+func inventoryBGPFamilies(ctx context.Context, s session.Session, in inventoryInput, cx result.Context, limits []string) (result.Result, error) {
+	sid := modelport.SnapshotID(cx)
 	rows, _, trunc, err := s.RunNQEAll(ctx, in.NetworkID, sid, strings.ReplaceAll(bgpFamiliesQuery, "´´´", "```"), maxModelRows)
 	if err != nil {
 		return result.Result{}, err

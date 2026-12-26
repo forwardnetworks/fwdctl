@@ -32,7 +32,7 @@ The full text of each view and the verify procedure. SKILL.md carries the one-li
 1. Find the change set in the network. If it is not there the answer is **unknown**, not an error in the network.
 2. List its predicted snapshots and take the newest PROCESSED one.
 3. Read the change set's checks on the base snapshot and on that prediction; a check that is bad on the prediction and was not bad on the base, or has more violations, got worse.
-4. With `device`, read the rule diff and count the entries by kind of change.
+4. With `device`, read the rule diff: each rulebase with its `scope_id`, `rulebase_id` and whether it is `editable`, and each rule with the `rule_id` that `edit-change-set` takes, changed rules first (at most 100). Forward 26.12 sends the id in a place this version does not read yet, so there the list has names and no ids; the limits count the rules without one.
 5. **failed** when any check got worse on the prediction; **ok** when a prediction was read and no check got worse; **unknown** when the change set has not been predicted (run view verify with `run_predict`) or its prediction checks could not be read. A change set with no checks attached says so in the limits, since an unchanged verdict then proves nothing. Evidence is one `predict` item with `devices_edited`, `predictions`, `checks_that_got_worse` and, with `device`, `security_rules_diff`.
 
 ## view ai_summary

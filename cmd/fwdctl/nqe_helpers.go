@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/modelport"
 )
 
 var queryIDShape = regexp.MustCompile(`^(F?Q)_([0-9A-Za-z]+)$`)
@@ -29,11 +29,16 @@ func queryIDProblem(id string) string {
 	return ""
 }
 
-// commitIDProblem is the same check for a full commit id (a SHA-1: 40 hex digits). A short prefix is left to Forward.
+// commitIDProblem checks a library commit id before any request: Forward needs the full SHA-1 (40 hex digits) and refuses a
+// short prefix with a 400 (26.12: "A SHA-1 digest is 40 hex digits, not 8"); the SDK has no library commit list to resolve a
+// prefix with. An empty id means the head and passes.
 func commitIDProblem(id string) string {
 	id = strings.TrimSpace(id)
-	if len(id) < 30 || len(id) > 50 {
+	if id == "" {
 		return ""
+	}
+	if len(id) < 40 {
+		return fmt.Sprintf("commit id %q is a short prefix (%d characters): Forward needs the full commit id, a SHA-1 of exactly 40 hex digits, and does not resolve a prefix; copy the whole id from the result or manifest that gave it", id, len(id))
 	}
 	if len(id) != 40 {
 		return fmt.Sprintf("commit id %q has %d characters; a full commit id is a SHA-1 of exactly 40 hex digits", id, len(id))
@@ -47,7 +52,7 @@ func commitIDProblem(id string) string {
 }
 
 // cachedFailureNote says so when a failed execution came back much faster than the time Forward recorded for it: Forward caches a failure with its result, so the identical request cannot succeed.
-func cachedFailureNote(m fwd.NQEMeta, wall time.Duration) string {
+func cachedFailureNote(m modelport.NQEMeta, wall time.Duration) string {
 	o := strings.ToUpper(m.Outcome)
 	if m.MillisExecuting == nil || *m.MillisExecuting < 2000 || o == "" || o == "OK" || o == "SUCCEEDED" {
 		return ""

@@ -6,17 +6,17 @@ import (
 	"slices"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const stagedOverridesLimit = "staged (network-level) overrides: an edit leaves every existing snapshot alone and applies to the network's NEXT snapshot; they reach an existing snapshot only through a backdate, which invalidates it and every later one. Forward 26.8 and later; the snapshot-scoped overrides are deprecated for removal in 26.11"
 
 // editStagedLinkOverrides edits or backdates the network's staged link overrides. An edit (add_present, remove_present, add_absent, remove_absent) changes only what is staged. backdate_to_snapshot_id (alone, with confirm
 // equal to that snapshot id) pushes the staged set onto that snapshot and every one created after it, invalidating them. The two are separate runs so the person is asked before anything is invalidated.
-func editStagedLinkOverrides(ctx context.Context, s *fwd.Session, in editLinkOverridesInput) (result.Result, error) {
+func editStagedLinkOverrides(ctx context.Context, s session.Session, in editLinkOverridesInput) (result.Result, error) {
 	total := len(in.AddPresent) + len(in.RemovePresent) + len(in.AddAbsent) + len(in.RemoveAbsent)
 	if in.NetworkID == "" || (total == 0 && in.BackdateTo == "") {
 		return result.Result{}, fmt.Errorf("%w: staged needs network_id and either link edits (add_present, remove_present, add_absent, remove_absent) or backdate_to_snapshot_id", ErrInvalidInput)
@@ -46,7 +46,7 @@ func editStagedLinkOverrides(ctx context.Context, s *fwd.Session, in editLinkOve
 	}
 	cx := result.Context{NetworkID: in.NetworkID, State: "current"}
 	limits := []string{stagedOverridesLimit}
-	top := s.Client.Topology
+	top := s.API().Topology
 	if in.BackdateTo != "" {
 		return stagedBackdate(ctx, s, in, cx, mode, limits)
 	}
@@ -54,8 +54,8 @@ func editStagedLinkOverrides(ctx context.Context, s *fwd.Session, in editLinkOve
 	if err != nil {
 		return result.Result{}, err
 	}
-	var edit, undo forward.TopologyOverridesEdit
-	pick := func(want []linkPair, list []forward.TopologyOverrideLink, mustHave bool) []linkPair {
+	var edit, undo domain.TopologyOverridesEdit
+	pick := func(want []linkPair, list []domain.TopologyOverrideLink, mustHave bool) []linkPair {
 		var out []linkPair
 		for _, l := range want {
 			if hasLink(list, l) == mustHave && !slices.ContainsFunc(out, l.same) {
@@ -66,10 +66,10 @@ func editStagedLinkOverrides(ctx context.Context, s *fwd.Session, in editLinkOve
 	}
 	addP, remP := pick(in.AddPresent, cur.Present, false), pick(in.RemovePresent, cur.Present, true)
 	addA, remA := pick(in.AddAbsent, cur.Absent, false), pick(in.RemoveAbsent, cur.Absent, true)
-	edit = forward.TopologyOverridesEdit{PresentAdditions: toSDK(addP), PresentRemovals: toSDK(remP), AbsentAdditions: toSDK(addA), AbsentRemovals: toSDK(remA)}
-	undo = forward.TopologyOverridesEdit{PresentAdditions: toSDK(remP), PresentRemovals: toSDK(addP), AbsentAdditions: toSDK(remA), AbsentRemovals: toSDK(addA)}
+	edit = domain.TopologyOverridesEdit{PresentAdditions: toSDK(addP), PresentRemovals: toSDK(remP), AbsentAdditions: toSDK(addA), AbsentRemovals: toSDK(remA)}
+	undo = domain.TopologyOverridesEdit{PresentAdditions: toSDK(remP), PresentRemovals: toSDK(addP), AbsentAdditions: toSDK(remA), AbsentRemovals: toSDK(addA)}
 	n := len(addP) + len(remP) + len(addA) + len(remA)
-	if snap, serr := resolveSnapshot(ctx, s, in.NetworkID, ""); serr == nil && snap != nil && fwd.IsReady(snap) {
+	if snap, serr := resolveSnapshot(ctx, s, in.NetworkID, ""); serr == nil && snap != nil && session.IsReady(snap) {
 		problems, notes, vlimits := checkNewLinks(ctx, s, in.NetworkID, string(snap.ID), addP, addA)
 		if len(problems) > 0 {
 			return result.Result{}, fmt.Errorf("%w: refused, nothing was changed: %s (checked against the newest processed snapshot %s; Forward answers 400 Illegal ports in link overrides for these)", ErrInvalidInput, strings.Join(problems, "; "), snap.ID)
@@ -130,7 +130,7 @@ func editStagedLinkOverrides(ctx context.Context, s *fwd.Session, in editLinkOve
 
 // stagedBackdate pushes the staged overrides onto a snapshot and every one created after it (Forward's rule: every non-draft snapshot of the network created at or after the chosen one's creation time, with no end).
 // The dry run lists them from the snapshot list, worded as Forward's rule, not as something Forward reported.
-func stagedBackdate(ctx context.Context, s *fwd.Session, in editLinkOverridesInput, cx result.Context, mode string, limits []string) (result.Result, error) {
+func stagedBackdate(ctx context.Context, s session.Session, in editLinkOverridesInput, cx result.Context, mode string, limits []string) (result.Result, error) {
 	snaps, err := s.Snapshots(ctx, in.NetworkID)
 	if err != nil {
 		return result.Result{}, err
@@ -152,7 +152,7 @@ func stagedBackdate(ctx context.Context, s *fwd.Session, in editLinkOverridesInp
 			hit = append(hit, map[string]any{"snapshot_id": string(sn.ID), "state": sn.State, "created_at": sn.CreatedAt})
 		}
 	}
-	staged, _, serr := s.Client.Topology.StagedOverrideChanges(ctx, in.NetworkID)
+	staged, _, serr := s.API().Topology.StagedOverrideChanges(ctx, in.NetworkID)
 	limits = append(limits,
 		"per Forward's rule (not reported by Forward): a backdate INVALIDATES every non-draft snapshot of the network created at or after snapshot "+in.BackdateTo+"'s creation time, with no end; this list is computed from the snapshot list, and a draft snapshot in it is not invalidated",
 		"a backdate to an OLDER snapshot replaces that snapshot's overrides with the full staged set, which can change more than the staged-changes view shows; it needs EDIT_TOPOLOGY_LINKS and INVALIDATE_SNAPSHOTS, and the network has no staged overrides afterwards",
@@ -174,7 +174,7 @@ func stagedBackdate(ctx context.Context, s *fwd.Session, in editLinkOverridesInp
 	if in.Confirm != in.BackdateTo {
 		return result.Result{}, fmt.Errorf("%w: a backdate invalidates %d snapshot(s) and cannot be undone; set confirm to the exact snapshot id %q to apply", ErrInvalidInput, len(hit), in.BackdateTo)
 	}
-	if _, err := s.Client.Topology.BackdateLinkOverrides(ctx, in.NetworkID, in.BackdateTo); err != nil {
+	if _, err := s.API().Topology.BackdateLinkOverrides(ctx, in.NetworkID, in.BackdateTo); err != nil {
 		return result.Result{}, fmt.Errorf("the backdate failed, nothing is known to have changed: %w", err)
 	}
 	ch.Applied = true

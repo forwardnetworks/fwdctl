@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const networksName = "inspect-networks"
@@ -31,7 +31,7 @@ const (
 
 // listNetworks is the one account-level skill: it is about the login, not about a network, so its result has scope "account"
 // and no network_id. Every other skill needs the id this one finds.
-func listNetworks(ctx context.Context, s *fwd.Session, raw json.RawMessage) (result.Result, error) {
+func listNetworks(ctx context.Context, s session.Session, raw json.RawMessage) (result.Result, error) {
 	var in networksInput
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return result.Result{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
@@ -40,8 +40,11 @@ func listNetworks(ctx context.Context, s *fwd.Session, raw json.RawMessage) (res
 		in.Limit = defaultNetworksLimit
 	}
 	in.Limit = min(in.Limit, maxNetworksLimit)
-	if in.View != "" && in.View != "networks" && in.View != "workspaces" && in.View != "primary" && in.View != "latest" {
-		return result.Result{}, fmt.Errorf("%w: view is networks (the default), primary (networks without the workspaces), workspaces or latest (each network's newest PROCESSED snapshot)", ErrInvalidInput)
+	if in.View != "" && in.View != "networks" && in.View != "workspaces" && in.View != "primary" && in.View != "latest" && in.View != "mine" {
+		return result.Result{}, fmt.Errorf("%w: view is networks (the default), primary (networks without the workspaces), workspaces latest (each network's newest PROCESSED snapshot) or mine (the networks this login created, with expiry and the delete to run)", ErrInvalidInput)
+	}
+	if in.View == "mine" {
+		return listMine(ctx, s, in, result.Context{Scope: "account", State: "current"})
 	}
 	onlyWorkspaces := in.View == "workspaces"
 	onlyPrimary := in.View == "primary"
@@ -50,6 +53,8 @@ func listNetworks(ctx context.Context, s *fwd.Session, raw json.RawMessage) (res
 	if err != nil {
 		return result.Result{}, err
 	}
+	readAt := time.Now()
+	dated, plainNoExpiry, wsNoExpiry := 0, 0, 0
 	want := strings.ToLower(strings.TrimSpace(in.Name))
 	var rows []map[string]any
 	workspaces := 0
@@ -83,8 +88,13 @@ func listNetworks(ctx context.Context, s *fwd.Session, raw json.RawMessage) (res
 		if ws && n.RetentionDays != nil {
 			row["retention_days"] = *n.RetentionDays
 		}
-		if ws && n.SecondsToExpiry != nil {
-			row["seconds_to_expiry"] = *n.SecondsToExpiry
+		if at, ok := expiresAt(n, readAt); ok {
+			row["seconds_to_expiry"], row["expires_at"] = *n.SecondsToExpiry, at
+			dated++
+		} else if ws {
+			wsNoExpiry++
+		} else {
+			plainNoExpiry++
 		}
 		rows = append(rows, row)
 	}
@@ -110,6 +120,15 @@ func listNetworks(ctx context.Context, s *fwd.Session, raw json.RawMessage) (res
 	}
 	if workspaces > 0 {
 		limits = append(limits, fmt.Sprintf("%d of them are workspaces (copies of another network made for a change); use the parent network's id for questions about the real network", workspaces))
+	}
+	if dated > 0 {
+		limits = append(limits, expiryLimit)
+	}
+	if plainNoExpiry > 0 {
+		limits = append(limits, fmt.Sprintf("Forward reports no expiry for %d network(s) without a parent: each stays until deleted", plainNoExpiry))
+	}
+	if wsNoExpiry > 0 {
+		limits = append(limits, fmt.Sprintf("%d workspace(s) carry no expiry from Forward: their expiry is unknown", wsNoExpiry))
 	}
 	page := rows[in.Offset:end]
 	visibleWS := 0
@@ -159,7 +178,7 @@ func listNetworks(ctx context.Context, s *fwd.Session, raw json.RawMessage) (res
 				readFailed++
 				continue
 			}
-			var best *forward.Snapshot
+			var best *domain.Snapshot
 			newest := ""
 			for i := range snaps {
 				sn := snaps[i]

@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"sort"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const historyName = "inspect-history"
@@ -29,7 +29,7 @@ const (
 // inspectHistory answers "when did this start": one check's status and violation count on each of the last N collected snapshots,
 // newest first, stopping at the snapshot where the status last differs from the newest. The work is bounded (N snapshots, one read
 // each, one at a time). A snapshot that predates the check has no row for it: that is "absent", never a pass.
-func inspectHistory(ctx context.Context, s *fwd.Session, raw json.RawMessage) (result.Result, error) {
+func inspectHistory(ctx context.Context, s session.Session, raw json.RawMessage) (result.Result, error) {
 	var in historyInput
 	if err := json.Unmarshal(raw, &in); err != nil || (in.CheckID == "") == (in.Device == "") {
 		return result.Result{}, fmt.Errorf("%w: give exactly one of check_id (when did a check change) or device (when did its configuration change)", ErrInvalidInput)
@@ -128,7 +128,7 @@ func inspectHistory(ctx context.Context, s *fwd.Session, raw json.RawMessage) (r
 
 // deviceConfigHistory answers "when did this device's configuration last change": the newest adjacent pair of processed snapshots
 // whose collected CONFIG files differ for the device. Each pair is one diff read; the walk stops at the first change.
-func deviceConfigHistory(ctx context.Context, s *fwd.Session, in historyInput, readable []string, times map[string]string, n int, cx result.Context) (result.Result, error) {
+func deviceConfigHistory(ctx context.Context, s session.Session, in historyInput, readable []string, times map[string]string, n int, cx result.Context) (result.Result, error) {
 	var limits []string
 	readable, omitted := result.Cap(readable, n, "processed snapshots", fmt.Sprintf("only the newest were read; raise snapshots (at most %d) to look further back", maxHistorySnapshots))
 	if len(readable) < 2 {
@@ -136,7 +136,7 @@ func deviceConfigHistory(ctx context.Context, s *fwd.Session, in historyInput, r
 			[]string{"history needs at least two processed collected snapshots"}, result.Options{NextActions: []string{"inspect-snapshots"}})
 	}
 	// A device the newest snapshot does not hold has no history here: say so rather than report "no change".
-	if files, err := s.DeviceFiles(ctx, in.NetworkID, in.Device, readable[0]); err != nil && fwd.NotFound(err) || (err == nil && len(files) == 0) {
+	if files, err := s.DeviceFiles(ctx, in.NetworkID, in.Device, readable[0]); err != nil && session.NotFound(err) || (err == nil && len(files) == 0) {
 		return result.NewUnknown(historyName, fmt.Sprintf("The newest processed snapshot holds no device %s", in.Device), cx,
 			[]string{"no collected files for that device name on the newest snapshot (names are matched exactly); nothing was compared"}, result.Options{NextActions: []string{"inspect-inventory"}})
 	} else if err != nil {

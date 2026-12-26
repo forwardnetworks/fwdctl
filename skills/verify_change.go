@@ -8,10 +8,12 @@ import (
 	"strings"
 	"time"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/model"
+	"github.com/forwardnetworks/fwdctl/modelport"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const verifyChangeName = "verify-change"
@@ -66,7 +68,7 @@ var verifyChangeViewInputs = map[string][]string{
 	"actual":      {"change_set_id", "after_snapshot_id", "device"},
 }
 
-func verifyChange(ctx context.Context, s *fwd.Session, raw json.RawMessage) (result.Result, error) {
+func verifyChange(ctx context.Context, s session.Session, raw json.RawMessage) (result.Result, error) {
 	var in verifyChangeInput
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return result.Result{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
@@ -126,25 +128,25 @@ func verifyChange(ctx context.Context, s *fwd.Session, raw json.RawMessage) (res
 	}
 	rc, err := resolveChange(ctx, s, in.changeInput)
 	if err == errNoSelector {
-		return result.NewError(verifyChangeName, err.Error(), fwd.Context(in.NetworkID, nil)), nil
+		return result.NewError(verifyChangeName, err.Error(), modelport.SnapshotContext(in.NetworkID, nil)), nil
 	}
 	if err != nil {
 		return result.Result{}, err
 	}
-	cx := fwd.Context(in.NetworkID, rc.After)
+	cx := modelport.SnapshotContext(in.NetworkID, rc.After)
 	limits := append([]string(nil), rc.Limits...)
-	if rc.BeforeID == "" || !fwd.IsReady(rc.After) {
+	if rc.BeforeID == "" || !session.IsReady(rc.After) {
 		if len(limits) == 0 {
 			limits = []string{"the after snapshot is missing or not processed; nothing was compared"}
 		}
 		return result.NewUnknown(verifyChangeName, "There is nothing to compare, so the change cannot be verified", cx, limits, result.Options{})
 	}
-	if !fwd.IsReady(rc.Before) {
+	if !session.IsReady(rc.Before) {
 		return result.NewUnknown(verifyChangeName, "The before snapshot is not processed, so the change cannot be verified", cx,
 			[]string{"the before snapshot is not processed; nothing was compared"}, result.Options{})
 	}
-	afterID := fwd.SnapshotID(cx)
-	sid := fwd.SnapshotIDPtr(rc.After)
+	afterID := modelport.SnapshotID(cx)
+	sid := session.SnapshotIDPtr(rc.After)
 	var evidence []result.Evidence
 	var failed, undetermined, next []string
 
@@ -183,15 +185,15 @@ func verifyChange(ctx context.Context, s *fwd.Session, raw json.RawMessage) (res
 
 	met := 0
 	for _, e := range in.Expectations {
-		doc, err := s.SearchPaths(ctx, in.NetworkID, fwd.PathQuery{DstIP: e.DstIP, SrcIP: e.SrcIP, From: e.From,
+		doc, err := s.SearchPaths(ctx, in.NetworkID, model.PathQuery{DstIP: e.DstIP, SrcIP: e.SrcIP, From: e.From,
 			Protocol: protocolText(e.Protocol), SrcPort: e.SrcPort, DstPort: e.DstPort, Intent: "PREFER_DELIVERED", SnapshotID: afterID})
 		if err != nil {
 			return result.Result{}, err
 		}
-		actual := fwd.Verdict(doc.Paths, doc.TimedOut)
+		actual := model.Verdict(doc.Paths, doc.TimedOut)
 		classes := make([]string, 0, len(doc.Paths))
 		for _, p := range doc.Paths {
-			classes = append(classes, fwd.Classify(p))
+			classes = append(classes, model.Classify(p))
 		}
 		evidence = append(evidence, result.NewEvidence(result.EvPath, "getPaths", sid, map[string]any{
 			"dst_ip": e.DstIP, "src_ip": nilIfEmpty(e.SrcIP), "from": nilIfEmpty(e.From), "protocol": nilIfEmpty(protocolText(e.Protocol)),
@@ -264,7 +266,7 @@ func dedupe(in []string) []string {
 // maxListPredictions bounds the per-change-set reads view list makes for predicted snapshots.
 const maxListPredictions = 50
 
-func listChangeSets(ctx context.Context, s *fwd.Session, networkID string) (result.Result, error) {
+func listChangeSets(ctx context.Context, s session.Session, networkID string) (result.Result, error) {
 	cx := result.Context{NetworkID: networkID, State: "current"}
 	list, err := s.ChangeSets(ctx, networkID)
 	if err != nil {
@@ -301,10 +303,10 @@ func listChangeSets(ctx context.Context, s *fwd.Session, networkID string) (resu
 		if i < maxListPredictions { // the list never carries the per-device changes: read the head commit, and the draft where nothing is committed
 			content := s.ChangeContent(ctx, networkID, string(c.ID))
 			if content.CommittedErr == nil {
-				row["devices_edited"] = len(forward.EditedDevices(content.Committed))
+				row["devices_edited"] = len(domain.EditedDevices(content.Committed))
 			}
-			if len(forward.EditedDevices(content.Committed)) == 0 && content.DraftErr == nil {
-				row["draft_devices"] = len(forward.EditedDevices(content.Draft))
+			if len(domain.EditedDevices(content.Committed)) == 0 && content.DraftErr == nil {
+				row["draft_devices"] = len(domain.EditedDevices(content.Draft))
 			}
 		}
 		rows = append(rows, row)

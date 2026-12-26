@@ -4,16 +4,16 @@ import (
 	"context"
 	"fmt"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
-func planSchedule(ctx context.Context, s *fwd.Session, in editSourceInput) (*networkPlan, error) {
+func planSchedule(ctx context.Context, s session.Session, in editSourceInput) (*networkPlan, error) {
 	if err := noSecretInputs(in); err != nil {
 		return nil, err
 	}
-	cur, _, err := s.Client.CollectionSchedules.List(ctx, in.NetworkID)
+	cur, _, err := s.API().CollectionSchedules.List(ctx, in.NetworkID)
 	if err != nil {
 		return nil, err
 	}
@@ -27,14 +27,14 @@ func planSchedule(ctx context.Context, s *fwd.Session, in editSourceInput) (*net
 		EndAt           string   `json:"endAt"`
 	}
 	fields := "enabled, timeZone, daysOfTheWeek (0 Sunday to 6 Saturday), times (HH:mm) or periodInSeconds, startAt, endAt (HH:mm, with a period)"
-	toDef := func() forward.CollectionScheduleDefinition {
+	toDef := func() domain.CollectionScheduleDefinition {
 		en := true
 		if def.Enabled != nil {
 			en = *def.Enabled
 		}
-		return forward.CollectionScheduleDefinition{Enabled: en, TimeZone: def.TimeZone, DaysOfTheWeek: def.DaysOfTheWeek, Times: def.Times, PeriodInSeconds: def.PeriodInSeconds, StartAt: def.StartAt, EndAt: def.EndAt}
+		return domain.CollectionScheduleDefinition{Enabled: en, TimeZone: def.TimeZone, DaysOfTheWeek: def.DaysOfTheWeek, Times: def.Times, PeriodInSeconds: def.PeriodInSeconds, StartAt: def.StartAt, EndAt: def.EndAt}
 	}
-	byID := func(id string) *forward.CollectionSchedule {
+	byID := func(id string) *domain.CollectionSchedule {
 		for i := range cur {
 			if string(cur[i].ID) == id {
 				return &cur[i]
@@ -51,11 +51,11 @@ func planSchedule(ctx context.Context, s *fwd.Session, in editSourceInput) (*net
 		d := toDef()
 		return &networkPlan{target: fmt.Sprintf("add a collection schedule to network %s", in.NetworkID), action: "create_schedule", before: cur, after: d, reversible: true, undo: "delete the new schedule (edit-source object schedule action delete, name its id)", limits: limits,
 			do: func(ctx context.Context) error {
-				_, _, err := s.Client.CollectionSchedules.Create(ctx, in.NetworkID, d)
+				_, _, err := s.API().CollectionSchedules.Create(ctx, in.NetworkID, d)
 				return err
 			},
 			verify: func(ctx context.Context) (bool, any, error) {
-				l, _, e := s.Client.CollectionSchedules.List(ctx, in.NetworkID)
+				l, _, e := s.API().CollectionSchedules.List(ctx, in.NetworkID)
 				return len(l) > len(cur), nil, e
 			}}, nil
 	case "update":
@@ -70,7 +70,7 @@ func planSchedule(ctx context.Context, s *fwd.Session, in editSourceInput) (*net
 		return &networkPlan{target: fmt.Sprintf("replace collection schedule %s on network %s", in.Name, in.NetworkID), action: "replace_schedule", before: c, after: d, reversible: true, undo: "replace it again with the before values",
 			limits: append(limits, "replace restates EVERY field: anything not given is dropped"),
 			do: func(ctx context.Context) error {
-				_, err := s.Client.CollectionSchedules.Replace(ctx, in.NetworkID, in.Name, d)
+				_, err := s.API().CollectionSchedules.Replace(ctx, in.NetworkID, in.Name, d)
 				return err
 			}}, nil
 	case "delete":
@@ -82,11 +82,11 @@ func planSchedule(ctx context.Context, s *fwd.Session, in editSourceInput) (*net
 			undo:   "create it again with the before values",
 			limits: append(limits, "with no schedule left the network is collected only when started by hand (edit-collection)"),
 			do: func(ctx context.Context) error {
-				_, err := s.Client.CollectionSchedules.Delete(ctx, in.NetworkID, in.Name)
+				_, err := s.API().CollectionSchedules.Delete(ctx, in.NetworkID, in.Name)
 				return err
 			},
 			verify: func(ctx context.Context) (bool, any, error) {
-				l, _, e := s.Client.CollectionSchedules.List(ctx, in.NetworkID)
+				l, _, e := s.API().CollectionSchedules.List(ctx, in.NetworkID)
 				for _, x := range l {
 					if string(x.ID) == in.Name {
 						return false, nil, e
@@ -95,5 +95,5 @@ func planSchedule(ctx context.Context, s *fwd.Session, in editSourceInput) (*net
 				return true, nil, e
 			}}, nil
 	}
-	return nil, fmt.Errorf("%w: object schedule takes action create, update or delete", ErrInvalidInput)
+	return nil, refuseAction(in.Object)
 }

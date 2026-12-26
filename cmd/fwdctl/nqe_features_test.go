@@ -35,13 +35,13 @@ func TestNQEFeaturesListsEachFlagWithItsOrgPropertyDefaultAndKind(t *testing.T) 
 			t.Errorf("incomplete: %+v", f)
 		}
 	}
-	if len(got.Features) != 11 || by["security-rules-panos"] || by["lldp-chassis-id"] || !by["cis-benchmarks"] || !by["trim-builtin"] {
+	if len(got.Features) != 15 || !by["security-rules-panos"] || by["lldp-chassis-id"] || by["l3-transit-network"] || !by["cis-benchmarks"] || !by["trim-builtin"] {
 		t.Errorf("features = %v", by)
 	}
 	if !strings.Contains(got.Note, "NQE_ORDERED_LIST") {
 		t.Errorf("the note should say ordered lists are retired: %q", got.Note)
 	}
-	_, out, _ = call(t, []string{"nqe", "features", "--features", "security-rules-fortios,lldp-chassis-id"}, "", nil)
+	_, out, _ = call(t, []string{"nqe", "features", "--features", "l2-bridge-network,lldp-chassis-id"}, "", nil)
 	if err := json.Unmarshal([]byte(out), &got); err != nil {
 		t.Fatal(err)
 	}
@@ -49,21 +49,21 @@ func TestNQEFeaturesListsEachFlagWithItsOrgPropertyDefaultAndKind(t *testing.T) 
 	for _, f := range got.Features {
 		on[f.Name] = f.Enabled
 	}
-	if !on["security-rules-fortios"] || !on["lldp-chassis-id"] || on["security-rules-panos"] {
+	if !on["l2-bridge-network"] || !on["lldp-chassis-id"] || on["l2-switch-network"] || !on["security-rules-panos"] {
 		t.Errorf("with --features: %v", on)
 	}
 }
 
 func TestNQELintFeaturesFlagMakesAGatedFieldValidAndEnvDoesToo(t *testing.T) {
-	const q = "foreach device in network.devices select {p: device.securityPolicy}"
+	const q = "foreach device in network.devices foreach h in device.hosts select {o: h.os}" // additional-host-info, off by default
 	code, out, _ := call(t, []string{"nqe", "lint", "-"}, q, nil)
-	if code != 1 || !strings.Contains(out, "NQE_SECURITY_RULES_PANOS") || !strings.Contains(out, "--features security-rules-panos") {
+	if code != 1 || !strings.Contains(out, "NQE_ADDITIONAL_HOST_INFO") || !strings.Contains(out, "--features additional-host-info") {
 		t.Errorf("by default the field is behind a flag and the diagnostic says which: %d %s", code, out)
 	}
-	if code, out, _ = call(t, []string{"nqe", "lint", "--features", "security-rules-panos", "-"}, q, nil); code != 0 || !strings.Contains(out, `"valid": true`) {
+	if code, out, _ = call(t, []string{"nqe", "lint", "--features", "additional-host-info", "-"}, q, nil); code != 0 || !strings.Contains(out, `"valid": true`) {
 		t.Errorf("--features turns it on: %d %s", code, out)
 	}
-	t.Setenv("FORWARD_NQE_FEATURES", "NQE_SECURITY_RULES_FORTIOS")
+	t.Setenv("FORWARD_NQE_FEATURES", "NQE_ADDITIONAL_HOST_INFO")
 	if code, out, _ = call(t, []string{"nqe", "lint", "-"}, q, nil); code != 0 {
 		t.Errorf("FORWARD_NQE_FEATURES (an org property name) turns it on: %d %s", code, out)
 	}
@@ -116,8 +116,9 @@ func TestNQELintExperimentalFlagTurnsOnAPerfRuleAndFeaturesListsTheRules(t *test
 	}
 }
 
-// `nqe features` marks the two security-rules features experimental in the data and says so in its help, so nobody reads device.securityPolicy as standard.
-func TestNQEFeaturesMarksTheSecurityRulesFeaturesExperimental(t *testing.T) {
+// `nqe features` marks no feature experimental from 26.12, and its help says the security-rules features were experimental and off through 26.11 and are on by default in 26.12,
+// so an author on a 26.11 organization knows device.securityPolicy may be missing there.
+func TestNQEFeaturesSaysTheSecurityRulesAreReleasedIn2612(t *testing.T) {
 	_, out, _ := call(t, []string{"nqe", "features"}, "", nil)
 	var got struct {
 		Features []struct {
@@ -132,7 +133,7 @@ func TestNQEFeaturesMarksTheSecurityRulesFeaturesExperimental(t *testing.T) {
 	n := 0
 	for _, f := range got.Features {
 		rules := f.Name == "security-rules-panos" || f.Name == "security-rules-fortios"
-		if f.Experimental != rules || (rules && f.Enabled) {
+		if f.Experimental || (rules && !f.Enabled) {
 			t.Errorf("%s experimental=%v enabled=%v", f.Name, f.Experimental, f.Enabled)
 		}
 		if rules {
@@ -140,7 +141,7 @@ func TestNQEFeaturesMarksTheSecurityRulesFeaturesExperimental(t *testing.T) {
 		}
 	}
 	_, help, _ := call(t, []string{"nqe", "features", "--help"}, "", nil)
-	if n != 2 || !strings.Contains(help, "EXPERIMENTAL") || !strings.Contains(help, "NQE_SECURITY_RULES_PANOS") || !strings.Contains(help, "26.11") {
+	if n != 2 || !strings.Contains(help, "26.12") || !strings.Contains(help, "NQE_SECURITY_RULES_PANOS") || !strings.Contains(help, "through 26.11") {
 		t.Errorf("help: %s", help)
 	}
 }

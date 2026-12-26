@@ -6,17 +6,17 @@ import (
 	"path"
 	"strings"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // effectiveCustomCommands is inspect-platform area custom_command_groups, view effective: the custom command groups that apply to ONE classic device. A group applies when it is enabled, its device types include the device's
 // type (the configured type, else the one its last connectivity test discovered) and its devices list is empty or one of its names or globs matches the device name (ignoring case). Built-in commands are not part of it.
-func effectiveCustomCommands(ctx context.Context, s *fwd.Session, networkID, device string, cx result.Context) (result.Result, error) {
+func effectiveCustomCommands(ctx context.Context, s session.Session, networkID, device string, cx result.Context) (result.Result, error) {
 	if strings.TrimSpace(device) == "" {
 		return result.Result{}, fmt.Errorf("%w: view effective of custom_command_groups needs name, the classic device", ErrInvalidInput)
 	}
-	groups, _, err := s.Client.CustomCommandGroups.List(ctx, networkID)
+	groups, _, err := s.API().CustomCommandGroups.List(ctx, networkID)
 	if err != nil {
 		if r, ok := denialResult(inspectPlatformName, err, cx, "could not read the custom command groups"); ok {
 			return r, nil

@@ -7,10 +7,11 @@ import (
 	"reflect"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/modelport"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const editAliasName = "edit-alias"
@@ -39,13 +40,13 @@ type aliasDefinition struct {
 	EdgeNodes       []string            `json:"edgeNodes"`
 }
 
-func (d aliasDefinition) builder(name string) forward.AliasBuilder {
-	return forward.AliasBuilder{Name: name, Type: strings.ToUpper(d.Type), Values: d.Values, Locations: d.Locations, VLANIDs: d.VLANIDs, VLANIntfTypes: d.VLANIntfTypes,
+func (d aliasDefinition) builder(name string) domain.AliasBuilder {
+	return domain.AliasBuilder{Name: name, Type: strings.ToUpper(d.Type), Values: d.Values, Locations: d.Locations, VLANIDs: d.VLANIDs, VLANIntfTypes: d.VLANIntfTypes,
 		IsExposurePoint: d.IsExposurePoint, HeaderValues: d.HeaderValues, Devices: d.Devices, EdgeNodes: d.EdgeNodes}
 }
 
 // aliasBody is the definition Forward would store for a builder, as a generic map (the SDK writes it in Forward's own shape).
-func aliasBody(b forward.AliasBuilder) (map[string]any, error) {
+func aliasBody(b domain.AliasBuilder) (map[string]any, error) {
 	raw, err := json.Marshal(b)
 	if err != nil {
 		return nil, err
@@ -55,7 +56,7 @@ func aliasBody(b forward.AliasBuilder) (map[string]any, error) {
 }
 
 // aliasHolds says whether the stored alias already has every field of the wanted body (Forward adds the alias's resolved value and ids, so equality is one-way).
-func aliasHolds(stored *forward.Alias, want map[string]any) bool {
+func aliasHolds(stored *domain.Alias, want map[string]any) bool {
 	var have map[string]any
 	if json.Unmarshal(stored.Definition, &have) != nil {
 		return false
@@ -72,7 +73,7 @@ func aliasHolds(stored *forward.Alias, want map[string]any) bool {
 }
 
 // aliasSummary is the stored alias without Forward's resolved value, for before and after.
-func aliasSummary(a *forward.Alias) map[string]any {
+func aliasSummary(a *domain.Alias) map[string]any {
 	if a == nil {
 		return nil
 	}
@@ -89,7 +90,7 @@ func aliasSummary(a *forward.Alias) map[string]any {
 
 // editAlias creates, replaces or deactivates one alias: a named set of hosts, devices, interfaces, traffic headers or logical networks that checks and path searches refer to by name.
 // An alias applies to the snapshot it is put on and to every LATER snapshot of the network, so put it on the newest snapshot.
-func editAlias(ctx context.Context, s *fwd.Session, raw json.RawMessage) (result.Result, error) {
+func editAlias(ctx context.Context, s session.Session, raw json.RawMessage) (result.Result, error) {
 	var in editAliasInput
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return result.Result{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
@@ -130,7 +131,7 @@ func editAlias(ctx context.Context, s *fwd.Session, raw json.RawMessage) (result
 		return result.NewUnknown(editAliasName, "There is no processed snapshot to put an alias on", cx,
 			[]string{"no such snapshot (or none processed); nothing was changed"}, result.Options{NextActions: []string{"inspect-snapshots"}})
 	}
-	cx = fwd.Context(in.NetworkID, sn)
+	cx = modelport.SnapshotContext(in.NetworkID, sn)
 	sid := string(sn.ID)
 	mode := result.ModeDryRun
 	if in.Apply {

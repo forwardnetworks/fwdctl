@@ -7,9 +7,9 @@ import (
 	"strings"
 	"time"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // collectorKey makes the collector ids Forward writes in different forms comparable: "C101290", "c101290" and "101290" are one collector.
@@ -31,11 +31,11 @@ type collectorLoad struct {
 // addCollectorBreakdown groups the run's devices by the collector that ran them: the one they are pinned to, or the network's default collector when they are not. It names each collector, separates
 // pinned from unpinned work, says when each finished (the last one is the straggler), puts the collector on each device row, and estimates what spreading the unpinned devices over the collectors that
 // already work on this network would do to the run.
-func addCollectorBreakdown(ctx context.Context, s *fwd.Session, in collectionInput, sm *slowSummary, spans []spanMs, late func(spanMs) bool, stats map[string]any, limits *[]string) {
+func addCollectorBreakdown(ctx context.Context, s session.Session, in collectionInput, sm *slowSummary, spans []spanMs, late func(spanMs) bool, stats map[string]any, limits *[]string) {
 	if in.Device != "" {
 		return
 	}
-	list, _, err := s.Client.ClassicDevices.List(ctx, in.NetworkID)
+	list, _, err := s.API().ClassicDevices.List(ctx, in.NetworkID)
 	if err != nil {
 		*limits = append(*limits, "the devices' collector pins could not be read, so no per-collector breakdown is shown: "+err.Error())
 		return
@@ -45,7 +45,7 @@ func addCollectorBreakdown(ctx context.Context, s *fwd.Session, in collectionInp
 		pin[c.Name] = collectorKey(string(c.CollectorID))
 	}
 	names := map[string]string{}
-	if cs, _, cerr := s.Client.Collectors.List(ctx); cerr != nil {
+	if cs, _, cerr := s.API().Collectors.List(ctx); cerr != nil {
 		*limits = append(*limits, "the organization's collectors could not be listed, so collector ids are shown without names: "+cerr.Error())
 	} else {
 		for _, c := range cs {
@@ -121,7 +121,7 @@ func addCollectorBreakdown(ctx context.Context, s *fwd.Session, in collectionInp
 		} else if !strings.HasPrefix(id, "C") {
 			id = "C" + id
 		}
-		if st, _, gerr := s.Client.Collectors.GetSettings(ctx, id); gerr == nil && st != nil {
+		if st, _, gerr := s.API().Collectors.GetSettings(ctx, id); gerr == nil && st != nil {
 			by[k].concurrency = st.EffectiveConcurrency()
 		}
 	}
@@ -153,9 +153,9 @@ func addCollectorBreakdown(ctx context.Context, s *fwd.Session, in collectionInp
 			}
 			start := time.UnixMilli(origin)
 			end := start.Add(time.Duration(l.lastEnd) * time.Millisecond)
-			samples, _, merr := s.Client.Collectors.Metrics(ctx, l.name, start, end, 200)
+			samples, _, merr := s.API().Collectors.Metrics(ctx, l.name, start, end, 200)
 			if merr != nil {
-				if op, ok := fwd.MissingPermission(merr); ok {
+				if op, ok := session.MissingPermission(merr); ok {
 					*limits = append(*limits, fmt.Sprintf("collector resource metrics (CPU, memory, queue) were not read: this login lacks %s, a Forward debug permission", op))
 					denied = true
 				} else {
@@ -281,7 +281,7 @@ func addRebalance(sm *slowSummary, spans []spanMs, by map[string]*collectorLoad,
 }
 
 // collectorResources summarises a collector's own metric samples over the collection window: the peaks that say whether the collector itself, not the devices, held the run back.
-func collectorResources(samples []forward.CollectorMetricSample) map[string]any {
+func collectorResources(samples []domain.CollectorMetricSample) map[string]any {
 	if len(samples) == 0 {
 		return nil
 	}

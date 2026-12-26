@@ -8,6 +8,7 @@ metadata:
   summary: "cancel jobs stuck past a threshold"
   maturity: "1"
   class: write
+  placement: "model_ok"
   effect: "org"
   secrets: "false"
   reversible: "false"
@@ -48,7 +49,7 @@ reported as canceled.
 
 ## Procedure
 
-1. `GET /api/jobs/active`. Filter to `network_id` (if given) and jobs whose `longest_running_time_seconds >= older_than_minutes*60`, or, for a job at `running: 0` (queued the whole time), whose `duration_seconds` is at least that.
+1. `GET /api/jobs/active`. Filter to `network_id` (if given) and jobs whose `longest_running_time_seconds >= older_than_minutes*60`, or, for a job at `running: 0` (queued the whole time), whose `duration_seconds` is at least that. A running job whose `longest_running_time_seconds` Forward reports as 0 (advanced reachability does this) is judged by its `duration_seconds`. Cancelling an advanced reachability job leaves that snapshot's state CANCELED, which is final: the limits say so, and only a reprocess (`edit-snapshot`) lets it run again.
 2. Nothing matched: **ok**, "nothing is stuck".
 3. More than `limit` matched: cancel (or plan) only the first `limit`, and say so in the omission.
 4. Dry run: return the plan. `apply: true`: `DELETE /api/jobs/{cancelLink}` for each, per-job success or failure.

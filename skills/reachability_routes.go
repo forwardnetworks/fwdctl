@@ -7,8 +7,9 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/model"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // hopRoutesQuery reads, for each named device and each of its VRFs, the interfaces in the VRF and the forwarding entries holding the destination
@@ -53,7 +54,7 @@ where device.name in deviceNames
 select { device: device.name, deviceType: device.platform.deviceType, vendor: device.platform.vendor };`
 
 // addHopPlatform sets device_type and vendor on every hop of the path evidence, as explain routes does, with one query. A failed read is a limit.
-func addHopPlatform(ctx context.Context, s *fwd.Session, networkID, snapshotID string, ev []result.Evidence) []string {
+func addHopPlatform(ctx context.Context, s session.Session, networkID, snapshotID string, ev []result.Evidence) []string {
 	var names []string
 	seen := map[string]bool{}
 	for _, e := range ev {
@@ -74,7 +75,7 @@ func addHopPlatform(ctx context.Context, s *fwd.Session, networkID, snapshotID s
 	if len(seen) > len(names) {
 		limits = append(limits, fmt.Sprintf("explain trace: device_type and vendor were read for the first %d devices of the paths only", maxExplainDevices))
 	}
-	rows, _, _, err := s.RunNQEAllWith(ctx, networkID, fwd.NQERun{Query: hopPlatformQuery, SnapshotID: snapshotID, Parameters: map[string]any{"deviceNames": names}}, 1000)
+	rows, _, _, err := s.RunNQEAllWith(ctx, networkID, model.NQERun{Query: hopPlatformQuery, SnapshotID: snapshotID, Parameters: map[string]any{"deviceNames": names}}, 1000)
 	if err != nil {
 		return append(limits, "explain trace: the device type and vendor of the hops could not be read ("+err.Error()+")")
 	}
@@ -109,7 +110,7 @@ type hopVRF struct {
 // explainHopRoutes adds `route` to every hop of the evidence: the VRF (Forward's ingress_vrf, else the VRF holding the ingress interface, else
 // default), the longest prefix in that VRF's forwarding table holding the destination, and its next hops. It returns the limits to add; a failed
 // read is a limit, never a failed answer.
-func explainHopRoutes(ctx context.Context, s *fwd.Session, networkID, snapshotID, dst string, ev []result.Evidence) []string {
+func explainHopRoutes(ctx context.Context, s session.Session, networkID, snapshotID, dst string, ev []result.Evidence) []string {
 	var hopLists [][]map[string]any
 	for _, e := range ev {
 		if hops, ok := e.Detail["hops"].([]map[string]any); ok {
@@ -133,14 +134,14 @@ func explainHopRoutes(ctx context.Context, s *fwd.Session, networkID, snapshotID
 	if len(names) == 0 {
 		return nil
 	}
-	rows, _, truncated, err := s.RunNQEAllWith(ctx, networkID, fwd.NQERun{Query: hopRoutesQuery, SnapshotID: snapshotID,
+	rows, _, truncated, err := s.RunNQEAllWith(ctx, networkID, model.NQERun{Query: hopRoutesQuery, SnapshotID: snapshotID,
 		Parameters: map[string]any{"deviceNames": names, "dst": addr.String()}}, 20000)
 	if err != nil {
 		return []string{"explain routes: the forwarding tables could not be read (" + err.Error() + "); no routes were added"}
 	}
 	// device -> SVI -> member ports; a failed read only loses the SVI check
 	svis := map[string]map[string]map[string]bool{}
-	sviRows, _, _, sviErr := s.RunNQEAllWith(ctx, networkID, fwd.NQERun{Query: hopSVIsQuery, SnapshotID: snapshotID, Parameters: map[string]any{"deviceNames": names}}, 20000)
+	sviRows, _, _, sviErr := s.RunNQEAllWith(ctx, networkID, model.NQERun{Query: hopSVIsQuery, SnapshotID: snapshotID, Parameters: map[string]any{"deviceNames": names}}, 20000)
 	for _, r := range sviRows {
 		d, _ := r["device"].(string)
 		v, _ := r["svi"].(string)

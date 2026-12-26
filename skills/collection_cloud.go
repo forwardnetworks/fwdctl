@@ -8,10 +8,11 @@ import (
 	"sort"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/modelport"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const maxCloudLogBytes = 8 << 20
@@ -82,10 +83,10 @@ func classifyCloudLine(logger, msg string) (class, account string) {
 }
 
 // cloudCollectionErrors is view cloud of investigate-collection-failure: the snapshot's error log scanned for the failures of cloud collection, rolled up by class and account, with the cloud setups' own state beside it.
-func cloudCollectionErrors(ctx context.Context, s *fwd.Session, in collectionInput, cx result.Context) (result.Result, error) {
+func cloudCollectionErrors(ctx context.Context, s session.Session, in collectionInput, cx result.Context) (result.Result, error) {
 	var buf bytes.Buffer
-	_, truncated, _, err := s.Client.Snapshots.Logs(ctx, fwd.SnapshotID(cx), forwardLogOptions("ERROR"), maxCloudLogBytes, &buf)
-	if fwd.NotFound(err) || fwd.NotAcceptable(err) {
+	_, truncated, _, err := s.API().Snapshots.Logs(ctx, modelport.SnapshotID(cx), forwardLogOptions("ERROR"), maxCloudLogBytes, &buf)
+	if session.NotFound(err) || session.NotAcceptable(err) {
 		return result.NewUnknown(collectionFailureName, "Forward holds no collection log for this snapshot", cx,
 			[]string{"Forward answered 404 or 406 for the log: an imported, forked or reprocessed snapshot keeps no collection log"}, result.Options{NextActions: []string{"inspect-collection"}})
 	}
@@ -179,13 +180,13 @@ func nonNilStrings(l []string) []string {
 	return l
 }
 
-func forwardLogOptions(level string) forward.SnapshotLogOptions {
-	return forward.SnapshotLogOptions{Level: level}
+func forwardLogOptions(level string) domain.SnapshotLogOptions {
+	return domain.SnapshotLogOptions{Level: level}
 }
 
 // cloudSetupContext lists the network's cloud setups beside the log: type, whether it collects, and for a C2S Access Portal setup how many accounts it pins. A failed read is a limit, not a stop.
-func cloudSetupContext(ctx context.Context, s *fwd.Session, networkID string) ([]string, []map[string]any) {
-	list, _, err := s.Client.CloudAccounts.List(ctx, networkID)
+func cloudSetupContext(ctx context.Context, s session.Session, networkID string) ([]string, []map[string]any) {
+	list, _, err := s.API().CloudAccounts.List(ctx, networkID)
 	if err != nil {
 		return []string{"the cloud setups could not be read, so the log is shown without their configuration: " + err.Error()}, nil
 	}

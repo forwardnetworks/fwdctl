@@ -5,14 +5,14 @@ import (
 	"fmt"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
 	"github.com/forwardnetworks/fwdctl/nqelint"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // decoratorColumns are the columns a decorator of this type joins on (with the NQE type Forward needs) and the ones it shows.
-func decoratorColumns(typ forward.DecoratorEntityType, device, iface, ip, host, mac string, metadata []string) []nqelint.DecoratorColumn {
+func decoratorColumns(typ domain.DecoratorEntityType, device, iface, ip, host, mac string, metadata []string) []nqelint.DecoratorColumn {
 	var cols []nqelint.DecoratorColumn
 	add := func(name, t, role string) {
 		if name != "" {
@@ -20,12 +20,12 @@ func decoratorColumns(typ forward.DecoratorEntityType, device, iface, ip, host, 
 		}
 	}
 	switch typ {
-	case forward.DecoratorEntityDevice:
+	case domain.DecoratorEntityDevice:
 		add(device, "String", "device name join")
-	case forward.DecoratorEntityInterface:
+	case domain.DecoratorEntityInterface:
 		add(device, "String", "device name join")
 		add(iface, "String", "interface name join")
-	case forward.DecoratorEntityHost:
+	case domain.DecoratorEntityHost:
 		add(ip, "IpAddress", "IP address join")
 		add(host, "String", "host name join")
 		add(device, "String", "device name join")
@@ -39,9 +39,9 @@ func decoratorColumns(typ forward.DecoratorEntityType, device, iface, ip, host, 
 
 // checkDecoratorQuery reads the saved query a decorator uses and checks its rows against the decorator's columns offline. It returns the
 // problems, or a note saying why it could not check (a path decorator, a query it cannot read).
-func checkDecoratorQuery(ctx context.Context, s *fwd.Session, typ forward.DecoratorEntityType, queryID string, cols []nqelint.DecoratorColumn) (problems []string, note string) {
+func checkDecoratorQuery(ctx context.Context, s session.Session, typ domain.DecoratorEntityType, queryID string, cols []nqelint.DecoratorColumn) (problems []string, note string) {
 	switch typ {
-	case forward.DecoratorEntityDevice, forward.DecoratorEntityInterface, forward.DecoratorEntityHost:
+	case domain.DecoratorEntityDevice, domain.DecoratorEntityInterface, domain.DecoratorEntityHost:
 	default:
 		return nil, "not checked: a path decorator runs once per path with a Path parameter, and Forward never reports its columns as invalid"
 	}

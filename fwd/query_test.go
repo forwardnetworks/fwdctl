@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/ports"
 )
 
 func TestAnnotateDiagnosticsShowsTheImportLineAndSaysWhatInvalidModulePathLeavesOut(t *testing.T) {
@@ -32,7 +32,7 @@ func TestAnnotateDiagnosticsGivesTheGroupFormForAMissingAs(t *testing.T) {
 
 // NQE numbers beyond 2^53 (a 64-bit counter, a large id) come back exact, not rounded; ordinary numbers stay float64 as every reader expects.
 func TestRecordsKeepLargeWholeNumbersExact(t *testing.T) {
-	raw := forward.NQERecord{
+	raw := ports.NQERecord{
 		"small":  json.RawMessage(`42`),
 		"frac":   json.RawMessage(`1.5`),
 		"edge":   json.RawMessage(`9007199254740992`),
@@ -42,7 +42,7 @@ func TestRecordsKeepLargeWholeNumbersExact(t *testing.T) {
 		"nested": json.RawMessage(`{"octets":[9007199254740993,7]}`),
 		"text":   json.RawMessage(`"x"`),
 	}
-	row := Records([]forward.NQERecord{raw})[0]
+	row := Records([]ports.NQERecord{raw})[0]
 	for k, want := range map[string]float64{"small": 42, "frac": 1.5, "edge": 9007199254740992} {
 		if f, ok := row[k].(float64); !ok || f != want {
 			t.Fatalf("%s = %#v, want float64 %v", k, row[k], want)

@@ -20,7 +20,7 @@ type nqeSynthOpts struct {
 // nqeSynthesizeCmd derives a synthetic-device query from evidence in the network model. It runs the analysis inspect-edge runs, prints the query on stdout and lints it with the
 // offline checks; output that is not clean is reported on stderr and exits non-zero.
 func nqeSynthesizeCmd(a *app, o nqeSynthOpts) int {
-	stdout, stderr, session := a.out, a.err, a.session
+	stdout, stderr, open := a.out, a.err, a.session
 	network, vrf, device, discovery, subnets, snapshot, unlikely := &o.network, &o.vrf, &o.device, &o.discovery, &o.subnets, &o.snapshot, &o.unlikely
 	if *network == "" {
 		fmt.Fprintln(stderr, "error: --network is required")
@@ -32,7 +32,7 @@ func nqeSynthesizeCmd(a *app, o nqeSynthOpts) int {
 			subs = append(subs, s)
 		}
 	}
-	sess, err := session()
+	sess, err := open()
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return usage

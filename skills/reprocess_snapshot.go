@@ -5,8 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/modelport"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const reprocessSnapshotName = editSnapshotName
@@ -23,7 +24,7 @@ type reprocessSnapshotInput struct {
 // this state, and Forward does not start processing them by itself -- confirmed live, 2026-10-02: Forward's own API accepts and
 // starts processing a plain UNPROCESSED snapshot the same as a FAILED one). It collects nothing and changes no device. It never
 // invalidates without reprocessing, and refuses only a snapshot that is still actively being worked on.
-func reprocessSnapshot(ctx context.Context, s *fwd.Session, raw json.RawMessage) (result.Result, error) {
+func reprocessSnapshot(ctx context.Context, s session.Session, raw json.RawMessage) (result.Result, error) {
 	var in reprocessSnapshotInput
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return result.Result{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
@@ -40,7 +41,7 @@ func reprocessSnapshot(ctx context.Context, s *fwd.Session, raw json.RawMessage)
 		return result.NewUnknown(reprocessSnapshotName, fmt.Sprintf("The network holds no snapshot %s", in.SnapshotID), cx,
 			[]string{"no such snapshot in this network (ids are matched exactly); nothing was changed"}, result.Options{NextActions: []string{"inspect-snapshots"}})
 	}
-	cx = fwd.Context(in.NetworkID, sn)
+	cx = modelport.SnapshotContext(in.NetworkID, sn)
 	mode := result.ModeDryRun
 	if in.Apply {
 		mode = result.ModeApplied

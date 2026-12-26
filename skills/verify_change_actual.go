@@ -6,10 +6,11 @@ import (
 	"sort"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/modelport"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // verify-change view actual: did the change do what Predict said? For each device the change set edits (or the one named), the IPv4 forwarding
@@ -37,7 +38,7 @@ func routeChange(before, after map[string]string, key string) string {
 	return ""
 }
 
-func predictedVsActual(ctx context.Context, s *fwd.Session, in verifyChangeInput) (result.Result, error) {
+func predictedVsActual(ctx context.Context, s session.Session, in verifyChangeInput) (result.Result, error) {
 	if in.ChangeSetID == "" || in.AfterSnapshotID == "" {
 		return result.Result{}, fmt.Errorf("%w: view actual needs change_set_id (the prediction) and after_snapshot_id (the snapshot collected after the change was really made)", ErrInvalidInput)
 	}
@@ -53,16 +54,16 @@ func predictedVsActual(ctx context.Context, s *fwd.Session, in verifyChangeInput
 	if err != nil {
 		return result.Result{}, err
 	}
-	cx := fwd.Context(in.NetworkID, actual)
+	cx := modelport.SnapshotContext(in.NetworkID, actual)
 	limits := []string{actualLimit}
 	switch {
 	case predicted == nil:
 		return result.NewUnknown(verifyChangeName, "The change set has no processed predicted snapshot, so there is no prediction to compare; run it first (verify-change run_predict, or edit-change-set run)", cx, limits, result.Options{NextActions: []string{"verify-change"}})
-	case actual == nil || !fwd.IsReady(actual):
+	case actual == nil || !session.IsReady(actual):
 		return result.NewUnknown(verifyChangeName, fmt.Sprintf("Snapshot %s (after the change) is not processed, so nothing was compared", in.AfterSnapshotID), cx, limits, result.Options{NextActions: []string{"inspect-snapshots"}})
 	case string(actual.ID) == baseID:
 		return result.NewUnknown(verifyChangeName, "after_snapshot_id is the change set's base snapshot: give the snapshot collected after the change was made", cx, limits, result.Options{})
-	case string(actual.ID) == string(predicted.ID) || fwd.IsPredicted(actual):
+	case string(actual.ID) == string(predicted.ID) || session.IsPredicted(actual):
 		return result.NewUnknown(verifyChangeName, "after_snapshot_id is a predicted snapshot: give the snapshot collected after the change was made", cx, limits, result.Options{})
 	}
 	predID := string(predicted.ID)
@@ -71,9 +72,9 @@ func predictedVsActual(ctx context.Context, s *fwd.Session, in verifyChangeInput
 		devices = append(devices, in.Device)
 	} else {
 		content := s.ChangeContent(ctx, in.NetworkID, in.ChangeSetID)
-		devices = forward.EditedDevices(content.Committed)
+		devices = domain.EditedDevices(content.Committed)
 		if len(devices) == 0 {
-			devices = forward.EditedDevices(content.Draft)
+			devices = domain.EditedDevices(content.Draft)
 		}
 		sort.Strings(devices)
 	}
@@ -144,7 +145,7 @@ func predictedVsActual(ctx context.Context, s *fwd.Session, in verifyChangeInput
 	detail := map[string]any{"base_snapshot_id": baseID, "predicted_snapshot_id": predID, "actual_snapshot_id": string(actual.ID), "devices": devices,
 		"devices_compared": judged, "counts": counts, "rows": shown}
 	opts := result.Options{Limits: limits, Omitted: append(omittedDevices, omittedRows...), NextActions: []string{"verify-change"},
-		Evidence: []result.Evidence{result.NewEvidence(result.EvPredict, "predictedVsActual", fwd.SnapshotIDPtr(actual), detail, "")}}
+		Evidence: []result.Evidence{result.NewEvidence(result.EvPredict, "predictedVsActual", session.SnapshotIDPtr(actual), detail, "")}}
 	summary := fmt.Sprintf("%d match, %d differ, %d predicted only, %d actual only", counts["match"], counts["differs"], counts["predicted_only"], counts["actual_only"])
 	switch {
 	case judged == 0:

@@ -3,7 +3,7 @@ package skills_test
 import (
 	"encoding/json"
 	"fmt"
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 	"net/http"
 	"strings"
 	"testing"
@@ -102,7 +102,7 @@ func TestComplianceNQEViolationRowsFailWithABoundedSample(t *testing.T) {
 		rows[i] = map[string]any{"device": "r"}
 	}
 	r, _ := comply(t, "PROCESSED", "COLLECTION", nil, nqeSplit(rows, 40), nqeIn)
-	if r.Status != result.Failed || len(r.Evidence[0].Detail["sample"].([]forward.NQERecord)) != 5 {
+	if r.Status != result.Failed || len(r.Evidence[0].Detail["sample"].([]domain.NQERecord)) != 5 {
 		t.Fatalf("got %s %v", r.Status, r.Evidence[0].Detail)
 	}
 }

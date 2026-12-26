@@ -8,7 +8,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/forwardnetworks/fwdctl/session"
+
 	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/ports"
 )
 
 // BaseSnapshotID is the snapshot a change set was built on, or "" when the change set does not exist.
@@ -29,13 +32,13 @@ func (s *Session) BaseSnapshotID(ctx context.Context, networkID, changeSetID str
 // PredictedSnapshot is the newest PROCESSED predicted snapshot of a change set. Running Predict creates a
 // snapshot and costs compute, so it happens only when run is true. nil means there is nothing to compare,
 // which callers must report as unknown, never as "no change".
-func (s *Session) PredictedSnapshot(ctx context.Context, networkID, changeSetID string, run bool) (*forward.Snapshot, error) {
+func (s *Session) PredictedSnapshot(ctx context.Context, networkID, changeSetID string, run bool) (*ports.Snapshot, error) {
 	list, _, err := s.Client.Predict.ListPredictedSnapshots(ctx, networkID, changeSetID)
 	if err != nil {
 		return nil, err
 	}
 	s.Annotate(intp(len(list)), false)
-	var ready []forward.PredictedSnapshot
+	var ready []ports.PredictedSnapshot
 	for _, p := range list {
 		if p.State == stateProcessed {
 			ready = append(ready, p)
@@ -52,40 +55,24 @@ func (s *Session) PredictedSnapshot(ctx context.Context, networkID, changeSetID 
 	if err != nil {
 		return nil, err
 	}
-	done, _, err := poller.Wait(ctx, forward.PollOptions[forward.Snapshot]{})
+	done, _, err := poller.Wait(ctx, ports.PollOptions[ports.Snapshot]{})
 	if err != nil {
 		return nil, err
 	}
 	return done, nil
 }
 
-// Connectivity is the subnet-connectivity comparison once Forward has finished computing it.
-type Connectivity struct {
-	// Settled is false when the computation did not finish in time; its zeros mean "not finished".
-	Settled bool
-	// Compared is false when zero subnet pairs were evaluated. Forward's v0.8.48 doc says a settled zero means no forwarding change, and zero locations only when there are no device
-	// subnets at all: the two look identical in the counts, so this code keeps reading zero as unmeasured, which errs on the side of never reporting a pass.
-	Compared       bool
-	NewlyIsolated  int64
-	NewlyConnected int64
-	Modified       int64
-	TotalPairs     int64
-	// Unavailable carries Forward's reason when the comparison is switched off for this organization (403).
-	// It is not a failure of the skill and not a zero: the connectivity impact was simply not measured.
-	Unavailable string
-}
-
 // SubnetConnectivity waits for the comparison to settle, up to timeout.
 func (s *Session) SubnetConnectivity(ctx context.Context, beforeID, afterID string, timeout time.Duration) (Connectivity, error) {
-	d, _, err := s.Client.Diffs.WaitForSubnetConnectivity(ctx, beforeID, afterID, forward.ConnectivityWaitOptions{
+	d, _, err := s.Client.Diffs.WaitForSubnetConnectivity(ctx, beforeID, afterID, ports.ConnectivityWaitOptions{
 		Timeout: timeout, PollInterval: pollInterval(timeout)})
-	if errors.Is(err, forward.ErrConnectivityDiffPartial) {
+	if errors.Is(err, ports.ErrConnectivityDiffPartial) {
 		return Connectivity{}, nil
 	}
 	// Forward gates some routes on an organization property and answers 403 "<PROPERTY> is off for your
 	// organization". The SDK classifies that exact message; any other 403 is a real permission problem.
-	var er *forward.ErrorResponse
-	if errors.Is(err, forward.ErrFeatureGated) && errors.As(err, &er) {
+	var er *ports.ErrorResponse
+	if errors.Is(err, ports.ErrFeatureGated) && errors.As(err, &er) {
 		return Connectivity{Unavailable: er.Message}, nil
 	}
 	if err != nil {
@@ -103,22 +90,13 @@ func pollInterval(timeout time.Duration) time.Duration {
 	return 0
 }
 
-// AreaCount is one diff family's count.
-type AreaCount struct {
-	Area     string
-	Count    int64
-	Complete bool
-	// Unavailable is true when Forward would not answer for this family; it is not a count of zero.
-	Unavailable bool
-}
-
 // AreaCounts reads every countable diff family. One request per family.
 func (s *Session) AreaCounts(ctx context.Context, beforeID, afterID string) ([]AreaCount, error) {
 	var out []AreaCount
-	for _, kind := range forward.CountableDiffKinds {
+	for _, kind := range ports.CountableDiffKinds {
 		c, _, err := s.Client.Diffs.Count(ctx, beforeID, afterID, kind)
 		if err != nil {
-			var er *forward.ErrorResponse
+			var er *ports.ErrorResponse
 			if errors.As(err, &er) && er.Response != nil && er.Response.StatusCode >= 400 && er.Response.StatusCode < 500 {
 				out = append(out, AreaCount{Area: string(kind), Unavailable: true})
 				continue
@@ -129,15 +107,6 @@ func (s *Session) AreaCounts(ctx context.Context, beforeID, afterID string) ([]A
 	}
 	s.Annotate(intp(len(out)), false)
 	return out, nil
-}
-
-// CheckState is one check's outcome on one snapshot.
-type CheckState struct {
-	ID         string
-	Name       string
-	Status     string
-	Violations int64
-	Enabled    bool
 }
 
 // Checks lists a snapshot's checks. Disabled checks are returned marked, not dropped.
@@ -156,19 +125,6 @@ func (s *Session) Checks(ctx context.Context, snapshotID string) ([]CheckState, 
 		out = append(out, cs)
 	}
 	return out, nil
-}
-
-// IsBad reports a failing status: FAIL, ERROR or TIMEOUT.
-func IsBad(status string) bool { return status == "FAIL" || status == "ERROR" || status == "TIMEOUT" }
-
-// Regression is a check that got worse between two snapshots.
-type Regression struct {
-	CheckID          string `json:"check_id"`
-	Name             string `json:"name"`
-	StatusBefore     string `json:"status_before"`
-	StatusAfter      string `json:"status_after"`
-	ViolationsBefore *int64 `json:"violations_before"`
-	ViolationsAfter  int64  `json:"violations_after"`
 }
 
 // CheckRegressions lists checks with more violations, or that went from passing to FAIL/ERROR/TIMEOUT.
@@ -208,7 +164,7 @@ func (s *Session) CheckRegressions(ctx context.Context, beforeID, afterID string
 }
 
 // ChangeSet finds one change set by id. nil means the network has no such change set.
-func (s *Session) ChangeSet(ctx context.Context, networkID, changeSetID string) (*forward.ChangeSet, error) {
+func (s *Session) ChangeSet(ctx context.Context, networkID, changeSetID string) (*ports.ChangeSet, error) {
 	list, _, err := s.Client.Predict.ListChangeSets(ctx, networkID)
 	if err != nil {
 		return nil, err
@@ -223,7 +179,7 @@ func (s *Session) ChangeSet(ctx context.Context, networkID, changeSetID string) 
 }
 
 // PredictedSnapshots lists a change set's predictions (running none).
-func (s *Session) PredictedSnapshots(ctx context.Context, networkID, changeSetID string) ([]forward.PredictedSnapshot, error) {
+func (s *Session) PredictedSnapshots(ctx context.Context, networkID, changeSetID string) ([]ports.PredictedSnapshot, error) {
 	list, _, err := s.Client.Predict.ListPredictedSnapshots(ctx, networkID, changeSetID)
 	if err == nil {
 		s.Annotate(intp(len(list)), false)
@@ -232,7 +188,7 @@ func (s *Session) PredictedSnapshots(ctx context.Context, networkID, changeSetID
 }
 
 // ChangeSetChecks lists the change set's checks with their results on one snapshot (its base, or one of its predictions).
-func (s *Session) ChangeSetChecks(ctx context.Context, networkID, changeSetID, snapshotID string) ([]forward.ChangeSetCheckResult, error) {
+func (s *Session) ChangeSetChecks(ctx context.Context, networkID, changeSetID, snapshotID string) ([]ports.ChangeSetCheckResult, error) {
 	list, _, err := s.Client.Predict.ListChangeSetChecks(ctx, networkID, changeSetID, snapshotID)
 	if err == nil {
 		s.Annotate(intp(len(list)), false)
@@ -241,7 +197,7 @@ func (s *Session) ChangeSetChecks(ctx context.Context, networkID, changeSetID, s
 }
 
 // SecurityRulesDiff reads a device's rulebases marked with how the change set alters them.
-func (s *Session) SecurityRulesDiff(ctx context.Context, networkID, changeSetID, device string) (*forward.SecurityRuleTableDiff, error) {
+func (s *Session) SecurityRulesDiff(ctx context.Context, networkID, changeSetID, device string) (*ports.SecurityRuleTableDiff, error) {
 	d, _, err := s.Client.Predict.SecurityRulesDiff(ctx, networkID, changeSetID, device)
 	if err == nil && d != nil {
 		s.Annotate(intp(len(d.Entries)), false)
@@ -250,8 +206,8 @@ func (s *Session) SecurityRulesDiff(ctx context.Context, networkID, changeSetID,
 }
 
 // CreateChangeSet makes an empty draft change set on a base snapshot.
-func (s *Session) CreateChangeSet(ctx context.Context, networkID, name, description, snapshotID string) (*forward.ChangeSet, error) {
-	cs, _, err := s.Client.Predict.CreateChangeSet(ctx, networkID, forward.ChangeSetCreateRequest{Name: name, Description: description, SnapshotID: snapshotID})
+func (s *Session) CreateChangeSet(ctx context.Context, networkID, name, description, snapshotID string) (*ports.ChangeSet, error) {
+	cs, _, err := s.Client.Predict.CreateChangeSet(ctx, networkID, ports.ChangeSetCreateRequest{Name: name, Description: description, SnapshotID: snapshotID})
 	return cs, err
 }
 
@@ -263,7 +219,7 @@ func (s *Session) DeleteChangeSet(ctx context.Context, networkID, changeSetID st
 
 // ValidateCommands asks Forward whether CLI text parses for a device, without staging it. An empty error list is not proof the
 // commands are right: the validator only knows the commands in its grammar.
-func (s *Session) ValidateCommands(ctx context.Context, networkID, changeSetID, device, commands string) ([]forward.CommandError, error) {
+func (s *Session) ValidateCommands(ctx context.Context, networkID, changeSetID, device, commands string) ([]ports.CommandError, error) {
 	v, _, err := s.Client.Predict.ValidateCommands(ctx, networkID, changeSetID, device, commands)
 	if err != nil || v == nil {
 		return nil, err
@@ -278,24 +234,18 @@ func (s *Session) StageCommands(ctx context.Context, networkID, changeSetID, dev
 }
 
 // StageBGPAdvertisements records external BGP advertisements on a device of the draft.
-func (s *Session) StageBGPAdvertisements(ctx context.Context, networkID, changeSetID, device string, ads []forward.BGPAdvertisement) error {
+func (s *Session) StageBGPAdvertisements(ctx context.Context, networkID, changeSetID, device string, ads []ports.BGPAdvertisement) error {
 	_, err := s.Client.Predict.StageBGPAdvertisements(ctx, networkID, changeSetID, device, ads)
 	return err
 }
 
 // ChangeSets lists the network's change sets.
-func (s *Session) ChangeSets(ctx context.Context, networkID string) ([]forward.ChangeSet, error) {
+func (s *Session) ChangeSets(ctx context.Context, networkID string) ([]ports.ChangeSet, error) {
 	list, _, err := s.Client.Predict.ListChangeSets(ctx, networkID)
 	if err == nil {
 		s.Annotate(intp(len(list)), false)
 	}
 	return list, err
-}
-
-// ACLDeviceChange is one device whose ACLs changed between two snapshots, with the count of rules added, deleted and modified.
-type ACLDeviceChange struct {
-	Device                   string
-	Added, Deleted, Modified int
 }
 
 // ACLChangedDevices lists the devices whose ACLs changed, the most changed first. It carries counts, not rules: ACLRuleChanges lists one device's rules.
@@ -319,29 +269,13 @@ func (s *Session) ACLChangedDevices(ctx context.Context, beforeID, afterID strin
 	return out, nil
 }
 
-// ACLRule is one side of a changed ACL rule in a stable shape: its action, name, where it applies, its match conditions as "FIELD=values" text and the config lines it
-// came from ("file": "10-12, 20-20").
-type ACLRule struct {
-	Name, Action, Context string
-	InputInterfaces       []string
-	OutputInterfaces      []string
-	Matches               []string
-	FileLines             map[string]string
-}
-
-// ACLRuleChange is one rule that was added (After only), deleted (Before only) or modified (both).
-type ACLRuleChange struct {
-	Change        string // ADDED | DELETED | MODIFIED
-	Before, After *ACLRule
-}
-
 // ACLRuleChanges lists one device's ACL rules that changed between two snapshots, in the order Forward returns them, with Forward's counts by kind of change.
 func (s *Session) ACLRuleChanges(ctx context.Context, beforeID, afterID, device string) ([]ACLRuleChange, map[string]int, error) {
 	d, _, err := s.Client.Diffs.DeviceACL(ctx, beforeID, afterID, device)
 	if err != nil {
 		return nil, nil, err
 	}
-	rule := func(e *forward.ACLDiffEntry) *ACLRule {
+	rule := func(e *ports.ACLDiffEntry) *ACLRule {
 		if e == nil {
 			return nil
 		}
@@ -377,7 +311,7 @@ func (s *Session) ACLRuleChanges(ctx context.Context, beforeID, afterID, device 
 }
 
 // matchText renders one ACL match condition as FIELD=values (or FIELD!=values when negated). Values arrive raw because their shape follows the field.
-func matchText(m forward.ACLMatch, negated bool) string {
+func matchText(m ports.ACLMatch, negated bool) string {
 	op := "="
 	if negated || m.Negated {
 		op = "!="
@@ -387,15 +321,6 @@ func matchText(m forward.ACLMatch, negated bool) string {
 		return m.Field
 	}
 	return m.Field + op + vals
-}
-
-// PredictionRun is a started prediction: the predicted snapshot's id (known as soon as Forward accepts the run), its last seen state, and the processed snapshot when the wait finished.
-type PredictionRun struct {
-	ID    string
-	State string
-	Done  *forward.Snapshot
-	// FirstFailed says the wait first read FAILED and a re-read found the snapshot PROCESSED.
-	FirstFailed bool
 }
 
 // FailedRecheckDelay is how long RunPrediction waits between re-reads of a predicted snapshot that read FAILED (a variable so a test can shorten it).
@@ -412,7 +337,7 @@ func (s *Session) RunPrediction(ctx context.Context, networkID, changeSetID, not
 	if cur := poller.Current(); cur != nil {
 		run.ID, run.State = string(cur.ID), cur.State
 	}
-	done, _, werr := poller.Wait(ctx, forward.PollOptions[forward.Snapshot]{})
+	done, _, werr := poller.Wait(ctx, ports.PollOptions[ports.Snapshot]{})
 	if cur := poller.Current(); cur != nil {
 		run.State = cur.State
 	}
@@ -431,7 +356,7 @@ func (s *Session) RunPrediction(ctx context.Context, networkID, changeSetID, not
 			for _, p := range list {
 				if string(p.ID) == run.ID && strings.EqualFold(p.State, "PROCESSED") {
 					run.State, run.FirstFailed = p.State, true
-					run.Done = &forward.Snapshot{ID: p.ID, State: p.State, CreatedAt: p.CreatedAt}
+					run.Done = &ports.Snapshot{ID: p.ID, State: p.State, CreatedAt: p.CreatedAt}
 					return run, nil
 				}
 			}
@@ -445,13 +370,6 @@ func (s *Session) RunPrediction(ctx context.Context, networkID, changeSetID, not
 		run.State = done.State
 	}
 	return run, nil
-}
-
-// ChangeContent is what a change set stages, per device: the head commit (the committed version) and the caller's uncommitted draft. The change-set list never carries the per-device changes, so
-// this is the only way to see them. A change set with no commit has an empty committed map; a missing draft an empty draft map. Each read that failed is in its own error and the other still stands.
-type ChangeContent struct {
-	Committed, Draft       map[string]forward.DeviceChanges
-	CommittedErr, DraftErr error
 }
 
 // ChangeContent reads the head commit and the draft of a change set.
@@ -487,7 +405,7 @@ func (s *Session) AISummarizeChangeImpact(ctx context.Context, beforeID, afterID
 }
 
 // AIPredictOverview has Forward's AI propose a name, description and tags for a change set (POST .../change-sets/{id}/overview-assists).
-func (s *Session) AIPredictOverview(ctx context.Context, networkID, changeSetID string) (*forward.PredictOverviewAssist, error) {
+func (s *Session) AIPredictOverview(ctx context.Context, networkID, changeSetID string) (*ports.PredictOverviewAssist, error) {
 	o, _, err := s.Client.AIAssist.GeneratePredictOverview(ctx, networkID, changeSetID)
 	return o, err
 }
@@ -501,7 +419,7 @@ func (s *Session) AISummarizeFailures(ctx context.Context, beforeID, afterID str
 // FindPredictedSnapshot finds a predicted snapshot among the predictions of a change set (changeSetID, or every change set of the network when
 // empty) and returns it as a snapshot with the change set it belongs to. A prediction still being processed is listed there and not with the
 // network's snapshots. It returns nil when no change set lists it.
-func (s *Session) FindPredictedSnapshot(ctx context.Context, networkID, snapshotID, changeSetID string) (*forward.Snapshot, string, error) {
+func (s *Session) FindPredictedSnapshot(ctx context.Context, networkID, snapshotID, changeSetID string) (*ports.Snapshot, string, error) {
 	ids := []string{changeSetID}
 	if changeSetID == "" {
 		sets, _, err := s.Client.Predict.ListChangeSets(ctx, networkID)
@@ -523,7 +441,7 @@ func (s *Session) FindPredictedSnapshot(ctx context.Context, networkID, snapshot
 		}
 		for _, p := range list {
 			if string(p.ID) == snapshotID {
-				return &forward.Snapshot{ID: p.ID, State: p.State, AdvancedReachabilityState: p.AdvancedReachabilityState, CreatedAt: p.CreatedAt,
+				return &ports.Snapshot{ID: p.ID, State: p.State, AdvancedReachabilityState: p.AdvancedReachabilityState, CreatedAt: p.CreatedAt,
 					ProcessedAt: p.ProcessedAt, ProcessingTrigger: p.ProcessingTrigger, ParentSnapshotID: p.ParentSnapshotID, IsPredicted: true, IsDraft: p.IsDraft, Note: p.Note}, cs, nil
 			}
 		}
@@ -534,12 +452,12 @@ func (s *Session) FindPredictedSnapshot(ctx context.Context, networkID, snapshot
 // UnlistedPredictions finds predicted snapshots that the network's snapshot list leaves out (Forward lists a prediction still being
 // processed only under its change set), reading the predictions of at most maxSets change sets. It returns them, how many change sets were
 // read and how many exist.
-func (s *Session) UnlistedPredictions(ctx context.Context, networkID string, listed map[string]bool, maxSets int) ([]forward.Snapshot, int, int, error) {
+func (s *Session) UnlistedPredictions(ctx context.Context, networkID string, listed map[string]bool, maxSets int) ([]ports.Snapshot, int, int, error) {
 	sets, _, err := s.Client.Predict.ListChangeSets(ctx, networkID)
 	if err != nil {
 		return nil, 0, 0, err
 	}
-	var out []forward.Snapshot
+	var out []ports.Snapshot
 	read := 0
 	for _, c := range sets {
 		if read >= maxSets {
@@ -554,9 +472,15 @@ func (s *Session) UnlistedPredictions(ctx context.Context, networkID string, lis
 			if listed[string(p.ID)] {
 				continue
 			}
-			out = append(out, forward.Snapshot{ID: p.ID, State: p.State, AdvancedReachabilityState: p.AdvancedReachabilityState, CreatedAt: p.CreatedAt, ProcessedAt: p.ProcessedAt,
+			out = append(out, ports.Snapshot{ID: p.ID, State: p.State, AdvancedReachabilityState: p.AdvancedReachabilityState, CreatedAt: p.CreatedAt, ProcessedAt: p.ProcessedAt,
 				ProcessingTrigger: p.ProcessingTrigger, ParentSnapshotID: p.ParentSnapshotID, IsPredicted: true, IsDraft: p.IsDraft, Note: p.Note, ChangeSetID: c.ID})
 		}
 	}
 	return out, read, len(sets), nil
 }
+
+// ChangeContent is session.ChangeContent.
+type ChangeContent = session.ChangeContent
+
+// PredictionRun is session.PredictionRun.
+type PredictionRun = session.PredictionRun

@@ -7,10 +7,11 @@ import (
 	"slices"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/modelport"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const editLinkOverridesName = "edit-link-overrides"
@@ -45,14 +46,14 @@ func (l linkPair) same(o linkPair) bool {
 	return (l.Port1 == o.Port1 && l.Port2 == o.Port2) || (l.Port1 == o.Port2 && l.Port2 == o.Port1)
 }
 
-func hasLink(list []forward.TopologyOverrideLink, l linkPair) bool {
-	return slices.ContainsFunc(list, func(x forward.TopologyOverrideLink) bool { return l.same(linkPair{x.Port1, x.Port2}) })
+func hasLink(list []domain.TopologyOverrideLink, l linkPair) bool {
+	return slices.ContainsFunc(list, func(x domain.TopologyOverrideLink) bool { return l.same(linkPair{x.Port1, x.Port2}) })
 }
 
-func toSDK(ls []linkPair) []forward.TopologyOverrideLink {
-	var out []forward.TopologyOverrideLink
+func toSDK(ls []linkPair) []domain.TopologyOverrideLink {
+	var out []domain.TopologyOverrideLink
 	for _, l := range ls {
-		out = append(out, forward.TopologyOverrideLink{Port1: l.Port1, Port2: l.Port2})
+		out = append(out, domain.TopologyOverrideLink{Port1: l.Port1, Port2: l.Port2})
 	}
 	return out
 }
@@ -60,7 +61,7 @@ func toSDK(ls []linkPair) []forward.TopologyOverrideLink {
 // editLinkOverrides adds or removes the manual links ("present": a link Forward did not discover) and the suppressed links ("absent":
 // a discovered link to ignore) of one snapshot. It reads the current overrides first, sends only the edits that change something,
 // and returns the exact inverse edit as the undo.
-func editLinkOverrides(ctx context.Context, s *fwd.Session, raw json.RawMessage) (result.Result, error) {
+func editLinkOverrides(ctx context.Context, s session.Session, raw json.RawMessage) (result.Result, error) {
 	var in editLinkOverridesInput
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return result.Result{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
@@ -99,14 +100,14 @@ func editLinkOverrides(ctx context.Context, s *fwd.Session, raw json.RawMessage)
 		return result.NewUnknown(editLinkOverridesName, fmt.Sprintf("The network holds no snapshot %s", in.SnapshotID), cx,
 			[]string{"no such snapshot in this network (ids are matched exactly); nothing was changed"}, result.Options{NextActions: []string{"inspect-snapshots"}})
 	}
-	cx = fwd.Context(in.NetworkID, sn)
+	cx = modelport.SnapshotContext(in.NetworkID, sn)
 	cur, err := s.LinkOverrides(ctx, in.SnapshotID)
 	if err != nil {
 		return result.Result{}, err
 	}
 	// only the edits that change something
-	var edit, undo forward.TopologyOverridesEdit
-	pick := func(want []linkPair, list []forward.TopologyOverrideLink, mustHave bool) []linkPair {
+	var edit, undo domain.TopologyOverridesEdit
+	pick := func(want []linkPair, list []domain.TopologyOverrideLink, mustHave bool) []linkPair {
 		var out []linkPair
 		for _, l := range want {
 			if hasLink(list, l) == mustHave && !slices.ContainsFunc(out, l.same) {
@@ -117,8 +118,8 @@ func editLinkOverrides(ctx context.Context, s *fwd.Session, raw json.RawMessage)
 	}
 	addP, remP := pick(in.AddPresent, cur.Present, false), pick(in.RemovePresent, cur.Present, true)
 	addA, remA := pick(in.AddAbsent, cur.Absent, false), pick(in.RemoveAbsent, cur.Absent, true)
-	edit = forward.TopologyOverridesEdit{PresentAdditions: toSDK(addP), PresentRemovals: toSDK(remP), AbsentAdditions: toSDK(addA), AbsentRemovals: toSDK(remA)}
-	undo = forward.TopologyOverridesEdit{PresentAdditions: toSDK(remP), PresentRemovals: toSDK(addP), AbsentAdditions: toSDK(remA), AbsentRemovals: toSDK(addA)}
+	edit = domain.TopologyOverridesEdit{PresentAdditions: toSDK(addP), PresentRemovals: toSDK(remP), AbsentAdditions: toSDK(addA), AbsentRemovals: toSDK(remA)}
+	undo = domain.TopologyOverridesEdit{PresentAdditions: toSDK(remP), PresentRemovals: toSDK(addP), AbsentAdditions: toSDK(remA), AbsentRemovals: toSDK(addA)}
 	n := len(addP) + len(remP) + len(addA) + len(remA)
 	problems, notes, vlimits := checkNewLinks(ctx, s, in.NetworkID, in.SnapshotID, addP, addA)
 	ev := func(extra map[string]any) []result.Evidence {
@@ -205,7 +206,7 @@ func editLinkOverrides(ctx context.Context, s *fwd.Session, raw json.RawMessage)
 // inspect-topology. problems (a port or device the snapshot does not have) block the edit unless forced; notes are advisory (a link
 // to add that is already discovered, a link to suppress that is not). A derivation that failed is said in limits and blocks nothing:
 // unknown is never a pass, so the limit says the ports were not checked.
-func checkNewLinks(ctx context.Context, s *fwd.Session, networkID, snapshotID string, addP, addA []linkPair) (problems, notes, limits []string) {
+func checkNewLinks(ctx context.Context, s session.Session, networkID, snapshotID string, addP, addA []linkPair) (problems, notes, limits []string) {
 	var page []linkOverride
 	ordered := func(state string, l linkPair) linkOverride { // flagOverrideRows expects Forward's order, port1 <= port2
 		if l.Port2 < l.Port1 {
@@ -257,7 +258,7 @@ func checkNewLinks(ctx context.Context, s *fwd.Session, networkID, snapshotID st
 }
 
 // laterSnapshots names the snapshots of the network created at or after the target, which are the ones a snapshot-scoped write can invalidate (how far the override range reaches is not stated by Forward, so these are the candidates).
-func laterSnapshots(ctx context.Context, s *fwd.Session, networkID, snapshotID string) []map[string]any {
+func laterSnapshots(ctx context.Context, s session.Session, networkID, snapshotID string) []map[string]any {
 	list, err := s.Snapshots(ctx, networkID)
 	if err != nil {
 		return nil

@@ -7,10 +7,11 @@ import (
 	"sort"
 	"sync"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/modelport"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // EdgeQuery selects what AnalyzeEdge reads.
@@ -27,7 +28,7 @@ type EdgeExit = edgeGroup
 // EdgeAnalysis is what inspect-edge reads from the model: the handoffs nothing proves owned (exit candidates) and those a modelled device owns, with who claims each exit's
 // egress. The inspect-edge skill and `fwdctl nqe synthesize internet` both render it, so they cannot disagree.
 type EdgeAnalysis struct {
-	Snapshot      *forward.Snapshot
+	Snapshot      *domain.Snapshot
 	Context       result.Context
 	SnapshotID    string
 	RouteRows     int64
@@ -42,21 +43,21 @@ type EdgeAnalysis struct {
 var ErrNoProcessedSnapshot = fmt.Errorf("the network has no processed snapshot")
 
 // AnalyzeEdge resolves the snapshot and runs the analysis.
-func AnalyzeEdge(ctx context.Context, s *fwd.Session, q EdgeQuery) (*EdgeAnalysis, error) {
+func AnalyzeEdge(ctx context.Context, s session.Session, q EdgeQuery) (*EdgeAnalysis, error) {
 	snap, err := resolveSnapshot(ctx, s, q.NetworkID, q.SnapshotID)
 	if err != nil {
 		return nil, err
 	}
-	if !fwd.IsReady(snap) {
+	if !session.IsReady(snap) {
 		return nil, ErrNoProcessedSnapshot
 	}
 	return analyzeEdge(ctx, s, q, snap)
 }
 
-func analyzeEdge(ctx context.Context, s *fwd.Session, q EdgeQuery, snap *forward.Snapshot) (*EdgeAnalysis, error) {
-	cx := fwd.Context(q.NetworkID, snap)
+func analyzeEdge(ctx context.Context, s session.Session, q EdgeQuery, snap *domain.Snapshot) (*EdgeAnalysis, error) {
+	cx := modelport.SnapshotContext(q.NetworkID, snap)
 	snapID := string(snap.ID)
-	sid := fwd.SnapshotID(cx)
+	sid := modelport.SnapshotID(cx)
 	// The four reads below are mutually independent (none uses another's result), and each can page through hundreds of thousands of
 	// rows on a large network (the default-route and interface-address tables alone can run well past 100,000 rows, dozens of round
 	// trips apiece at RunNQEAll's page size). Run them concurrently instead of one after another: wall-clock time becomes the slowest
@@ -77,7 +78,7 @@ func analyzeEdge(ctx context.Context, s *fwd.Session, q EdgeQuery, snap *forward
 		routes, total, rtrunc, errs[0] = s.RunNQEAll(ctx, q.NetworkID, sid, defaultRouteQuery, maxModelRows)
 	}()
 	go func() { defer wg.Done(); addrs, atrunc, _, errs[1] = loadIfaceAddrs(ctx, s, q.NetworkID, sid) }()
-	go func() { defer wg.Done(); nbrs, ntrunc, errs[2] = loadNeighbors(ctx, s, q.NetworkID, sid) }()
+	go func() { defer wg.Done(); nbrs, ntrunc, _, errs[2] = loadNeighbors(ctx, s, q.NetworkID, sid) }()
 	go func() { defer wg.Done(); cl, errs[3] = loadClaims(ctx, s, q.NetworkID) }()
 	wg.Wait()
 	for _, err := range errs {

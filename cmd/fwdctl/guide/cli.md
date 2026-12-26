@@ -20,7 +20,7 @@ Exit status: 0 ok, 1 failed (a finding), 2 unknown (never a pass), 3 error, 64 b
 
 ## fwdctl collector
 
-Downloads Forward's collector software with the logged-in credential, so a new collector host needs no browser. Registering the collector (its username and key) and attaching it to a network are separate steps: Settings > Collectors in Forward, then `fwdctl run edit-network` with object collector action assign.
+Downloads Forward's collector software with the logged-in credential, so a new collector host needs no browser. Registering the collector (its username and key) and attaching it to a network are separate steps: `fwdctl run edit-platform` with area collectors action register (its key goes only to the env_file you name), then `fwdctl run edit-network` with object collector action assign.
 
 ```
 fwdctl collector
@@ -123,7 +123,7 @@ Examples:
 Flags:
 
 ```
-      --features fwdctl nqe features   turn on NQE feature flags for the offline schema, as an organization with those org properties has them (comma list or repeat; names or Forward's org property names; all, none). Forward's defaults apply otherwise (the security-rules features that give device.securityPolicy are EXPERIMENTAL and off by default). List them with fwdctl nqe features. Also FORWARD_NQE_FEATURES, or a .fwdctl.json in the project: {"nqe": {"features": ["security-rules-panos"]}} (the nearest one above the working directory; flag, then environment, then file)
+      --features fwdctl nqe features   turn on NQE feature flags for the offline schema, as an organization with those org properties has them (comma list or repeat; names or Forward's org property names; all, none). Forward's defaults apply otherwise (26.12's: the security-rules features that give device.securityPolicy are on by default there, and were experimental and off through 26.11). List them with fwdctl nqe features. Also FORWARD_NQE_FEATURES, or a .fwdctl.json in the project: {"nqe": {"features": ["additional-host-info"]}} (the nearest one above the working directory; flag, then environment, then file)
   -k, --top int                        how many to return (default 3)
 ```
 
@@ -441,7 +441,7 @@ fwdctl nqe bundle [flags]
 Examples:
 
 ```
-  fwdctl nqe bundle --path "/Team/Entry" --commit-id 9f3c --out pre.nqe
+  fwdctl nqe bundle --path "/Team/Entry" --commit-id "$COMMIT" --out pre.nqe
   fwdctl nqe bundle --query-id Q_abc --override "/Team/Helpers=helpers.nqe" --out post.nqe
 ```
 
@@ -515,7 +515,7 @@ Flags:
 
 ```
       --experimental fwdctl nqe features   turn on fwdctl's experimental lint rules (comma list or repeat; all). They only warn, and each rests on a measurement: see fwdctl nqe features. Also FORWARD_NQE_EXPERIMENTAL
-      --features fwdctl nqe features       turn on NQE feature flags for the offline schema, as an organization with those org properties has them (comma list or repeat; names or Forward's org property names; all, none). Forward's defaults apply otherwise (the security-rules features that give device.securityPolicy are EXPERIMENTAL and off by default). List them with fwdctl nqe features. Also FORWARD_NQE_FEATURES, or a .fwdctl.json in the project: {"nqe": {"features": ["security-rules-panos"]}} (the nearest one above the working directory; flag, then environment, then file)
+      --features fwdctl nqe features       turn on NQE feature flags for the offline schema, as an organization with those org properties has them (comma list or repeat; names or Forward's org property names; all, none). Forward's defaults apply otherwise (26.12's: the security-rules features that give device.securityPolicy are on by default there, and were experimental and off through 26.11). List them with fwdctl nqe features. Also FORWARD_NQE_FEATURES, or a .fwdctl.json in the project: {"nqe": {"features": ["additional-host-info"]}} (the nearest one above the working directory; flag, then environment, then file)
 ```
 
 ## fwdctl nqe diff
@@ -600,7 +600,7 @@ fwdctl nqe export [flags]
 Examples:
 
 ```
-  fwdctl nqe export --path "/Team/Entry" --commit-id 9f3c --out export/
+  fwdctl nqe export --path "/Team/Entry" --commit-id "$COMMIT" --out export/
   fwdctl nqe export --query-id Q_abc --out export/ --zip export.zip
   fwdctl nqe export --query-id Q_abc --out export/ --ui-zip for-the-ui.zip   # what the Forward UI imports
 ```
@@ -621,7 +621,7 @@ Flags:
 
 ## fwdctl nqe features
 
-A feature flag is an org property that switches a change in the model or the data on: setting it enables the fields, types or functions listed against it, and an organization without it does not have them. Forward serves each organization an NQE schema filtered by its feature flags. The offline checker uses Forward's defaults; --features turns flags on, as an organization with them would have, so a query using a field behind a flag checks clean. The Palo Alto and Fortinet security policy features (security-rules-panos and security-rules-fortios, org properties NQE_SECURITY_RULES_PANOS and NQE_SECURITY_RULES_FORTIOS) are EXPERIMENTAL in Forward, still so in 26.11, and off by default: device.securityPolicy exists only in an organization that has one of them turned on, so offline you need --features for it, or `nqe lint --org`. `nqe lint --org` reads the organization's own live schema and is the authority for one organization. Kinds: schema (fields and types), language (a function), runtime (storage and summaries: no effect on the checker).
+A feature flag is an org property that switches a change in the model or the data on: setting it enables the fields, types or functions listed against it, and an organization without it does not have them. Forward serves each organization an NQE schema filtered by its feature flags. The offline checker uses Forward's defaults; --features turns flags on, as an organization with them would have, so a query using a field behind a flag checks clean. The Palo Alto and Fortinet security policy features (security-rules-panos and security-rules-fortios, org properties NQE_SECURITY_RULES_PANOS and NQE_SECURITY_RULES_FORTIOS) are released and on by default in Forward 26.12; through 26.11 they were EXPERIMENTAL and off by default, so on a 26.11 organization device.securityPolicy exists only where one of them is turned on (check with `nqe lint --org`). The 26.12 synthetic-device row types are behind l3-transit-network (L3TransitConnection), l2-switch-network (L2SwitchConnection and DeviceType.L2_SWITCH_NETWORK) and l2-bridge-network (L2BridgeConnection and DeviceType.L2_BRIDGE_NETWORK), all off by default in 26.12 (L3 transit networks are not released in 26.12). `nqe lint --org` reads the organization's own live schema and is the authority for one organization. Kinds: schema (fields and types), language (a function), runtime (storage and summaries: no effect on the checker).
 
 ```
 fwdctl nqe features [flags]
@@ -631,14 +631,14 @@ Examples:
 
 ```
   fwdctl nqe features
-  fwdctl nqe features --features security-rules-fortios,lldp-chassis-id
+  fwdctl nqe features --features l3-transit-network,lldp-chassis-id
 ```
 
 Flags:
 
 ```
       --experimental fwdctl nqe features   turn on fwdctl's experimental lint rules (comma list or repeat; all). They only warn, and each rests on a measurement: see fwdctl nqe features. Also FORWARD_NQE_EXPERIMENTAL
-      --features fwdctl nqe features       turn on NQE feature flags for the offline schema, as an organization with those org properties has them (comma list or repeat; names or Forward's org property names; all, none). Forward's defaults apply otherwise (the security-rules features that give device.securityPolicy are EXPERIMENTAL and off by default). List them with fwdctl nqe features. Also FORWARD_NQE_FEATURES, or a .fwdctl.json in the project: {"nqe": {"features": ["security-rules-panos"]}} (the nearest one above the working directory; flag, then environment, then file)
+      --features fwdctl nqe features       turn on NQE feature flags for the offline schema, as an organization with those org properties has them (comma list or repeat; names or Forward's org property names; all, none). Forward's defaults apply otherwise (26.12's: the security-rules features that give device.securityPolicy are on by default there, and were experimental and off through 26.11). List them with fwdctl nqe features. Also FORWARD_NQE_FEATURES, or a .fwdctl.json in the project: {"nqe": {"features": ["additional-host-info"]}} (the nearest one above the working directory; flag, then environment, then file)
 ```
 
 ## fwdctl nqe fmt
@@ -681,7 +681,7 @@ Flags:
 
 ```
       --experimental fwdctl nqe features   turn on fwdctl's experimental lint rules (comma list or repeat; all). They only warn, and each rests on a measurement: see fwdctl nqe features. Also FORWARD_NQE_EXPERIMENTAL
-      --features fwdctl nqe features       turn on NQE feature flags for the offline schema, as an organization with those org properties has them (comma list or repeat; names or Forward's org property names; all, none). Forward's defaults apply otherwise (the security-rules features that give device.securityPolicy are EXPERIMENTAL and off by default). List them with fwdctl nqe features. Also FORWARD_NQE_FEATURES, or a .fwdctl.json in the project: {"nqe": {"features": ["security-rules-panos"]}} (the nearest one above the working directory; flag, then environment, then file)
+      --features fwdctl nqe features       turn on NQE feature flags for the offline schema, as an organization with those org properties has them (comma list or repeat; names or Forward's org property names; all, none). Forward's defaults apply otherwise (26.12's: the security-rules features that give device.securityPolicy are on by default there, and were experimental and off through 26.11). List them with fwdctl nqe features. Also FORWARD_NQE_FEATURES, or a .fwdctl.json in the project: {"nqe": {"features": ["additional-host-info"]}} (the nearest one above the working directory; flag, then environment, then file)
 ```
 
 ## fwdctl nqe lint
@@ -717,7 +717,7 @@ Flags:
 ```
       --errors-only                        report errors only, no warnings or deprecations (the exit status is the same)
       --experimental fwdctl nqe features   turn on fwdctl's experimental lint rules (comma list or repeat; all). They only warn, and each rests on a measurement: see fwdctl nqe features. Also FORWARD_NQE_EXPERIMENTAL
-      --features fwdctl nqe features       turn on NQE feature flags for the offline schema, as an organization with those org properties has them (comma list or repeat; names or Forward's org property names; all, none). Forward's defaults apply otherwise (the security-rules features that give device.securityPolicy are EXPERIMENTAL and off by default). List them with fwdctl nqe features. Also FORWARD_NQE_FEATURES, or a .fwdctl.json in the project: {"nqe": {"features": ["security-rules-panos"]}} (the nearest one above the working directory; flag, then environment, then file)
+      --features fwdctl nqe features       turn on NQE feature flags for the offline schema, as an organization with those org properties has them (comma list or repeat; names or Forward's org property names; all, none). Forward's defaults apply otherwise (26.12's: the security-rules features that give device.securityPolicy are on by default there, and were experimental and off through 26.11). List them with fwdctl nqe features. Also FORWARD_NQE_FEATURES, or a .fwdctl.json in the project: {"nqe": {"features": ["additional-host-info"]}} (the nearest one above the working directory; flag, then environment, then file)
       --file string                        the query file (the same as the FILE argument; - reads stdin), as nqe run takes it
       --modules string                     where "import" statements are read from (default: the directory of FILE)
       --org                                check against the organization's live schema instead of the embedded one (needs a login)
@@ -727,7 +727,7 @@ Flags:
 
 ## fwdctl nqe lsp
 
-A language server for NQE over stdin/stdout (diagnostics, completion, hover, quick fixes), for an editor to launch. Hover and completion mark a field that exists only for an experimental feature (the PAN-OS and FortiOS security rules, device.securityPolicy) as EXPERIMENTAL; it is hidden unless that feature is on. Features, first that applies: --features or FORWARD_NQE_FEATURES; the editor's initializationOptions {"features": [...]}; the nearest .fwdctl.json at or above the editor's workspace folder; the one above the working directory; Forward's defaults. The server says on stderr which it used.
+A language server for NQE over stdin/stdout (diagnostics, completion, hover, quick fixes), for an editor to launch. Hover and completion mark a field that exists only for a feature Forward marks experimental as EXPERIMENTAL (none in 26.12: the PAN-OS and FortiOS security rules, device.securityPolicy, were experimental through 26.11 and are released, on by default, in 26.12); a field behind a feature that is off is hidden. Features, first that applies: --features or FORWARD_NQE_FEATURES; the editor's initializationOptions {"features": [...]}; the nearest .fwdctl.json at or above the editor's workspace folder; the one above the working directory; Forward's defaults. The server says on stderr which it used.
 
 ```
 fwdctl nqe lsp [flags]
@@ -743,7 +743,7 @@ Flags:
 
 ```
       --experimental fwdctl nqe features   turn on fwdctl's experimental lint rules (comma list or repeat; all). They only warn, and each rests on a measurement: see fwdctl nqe features. Also FORWARD_NQE_EXPERIMENTAL
-      --features fwdctl nqe features       turn on NQE feature flags for the offline schema, as an organization with those org properties has them (comma list or repeat; names or Forward's org property names; all, none). Forward's defaults apply otherwise (the security-rules features that give device.securityPolicy are EXPERIMENTAL and off by default). List them with fwdctl nqe features. Also FORWARD_NQE_FEATURES, or a .fwdctl.json in the project: {"nqe": {"features": ["security-rules-panos"]}} (the nearest one above the working directory; flag, then environment, then file)
+      --features fwdctl nqe features       turn on NQE feature flags for the offline schema, as an organization with those org properties has them (comma list or repeat; names or Forward's org property names; all, none). Forward's defaults apply otherwise (26.12's: the security-rules features that give device.securityPolicy are on by default there, and were experimental and off through 26.11). List them with fwdctl nqe features. Also FORWARD_NQE_FEATURES, or a .fwdctl.json in the project: {"nqe": {"features": ["additional-host-info"]}} (the nearest one above the working directory; flag, then environment, then file)
 ```
 
 ## fwdctl nqe metrics
@@ -831,7 +831,7 @@ Examples:
 
 ```
   fwdctl nqe run --network 123 --file q.nqe --format table
-  fwdctl nqe run --network 123 --query-id Q_abc --commit-id 9f3c --param threshold=10 --meta run.json
+  fwdctl nqe run --network 123 --query-id Q_abc --commit-id "$COMMIT" --param threshold=10 --meta run.json
   fwdctl nqe run --network 123 --file q.nqe --offset 200 --limit 100 --meta page.json
 ```
 
@@ -1001,7 +1001,7 @@ Flags:
 ```
       --check            only report whether a newer release exists (exit 2 when one does)
       --force            install even when it is not newer, or replace a development build
-      --version string   install this release (for example v0.5.48) instead of the newest
+      --version string   install this release (for example v26.12.1) instead of the newest
 ```
 
 ## fwdctl version

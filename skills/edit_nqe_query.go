@@ -7,9 +7,10 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/model"
 	"github.com/forwardnetworks/fwdctl/nqelint"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const editNQEQueryName = "edit-nqe-query"
@@ -71,7 +72,7 @@ func missingParents(path string, known map[string]int) []string {
 // editNQEQuery saves a query to the organization's NQE library (or removes one) and commits it, so it can be run by path or id. It
 // refuses source that does not pass the offline check, reads what is there first so the dry run and the undo are exact, and reads the
 // library back after writing to prove the commit holds what was sent.
-func editNQEQuery(ctx context.Context, s *fwd.Session, raw json.RawMessage) (result.Result, error) {
+func editNQEQuery(ctx context.Context, s session.Session, raw json.RawMessage) (result.Result, error) {
 	var in editNQEQueryInput
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return result.Result{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
@@ -124,7 +125,7 @@ func editNQEQuery(ctx context.Context, s *fwd.Session, raw json.RawMessage) (res
 		mode = result.ModeApplied
 	}
 	next := []string{"validate-nqe-query", "find-nqe-query"}
-	schemaNote := ""
+	schemaNote, deprecated := "", ""
 	if !in.Delete {
 		var errs []map[string]any
 		diags, schemaUsed, lerr := lintWithSchema(ctx, s, in.OfflineCheck, in.Source)
@@ -140,6 +141,11 @@ func editNQEQuery(ctx context.Context, s *fwd.Session, raw json.RawMessage) (res
 				errs = append(errs, e)
 			}
 		}
+		// a deprecated construct still saves and runs, and Forward's UI warns about it after the save (G24): say so before the save, where it is decided
+		if notes := nqelint.DeprecationNotes(diags); len(notes) > 0 {
+			deprecated = fmt.Sprintf("the query uses %d deprecated construct(s) that Forward's UI warns about: %s. It still saves and runs; replace them (fwdctl nqe lint shows each with its position and fix)",
+				len(notes), strings.Join(notes, "; "))
+		}
 		if schemaUsed != "embedded" {
 			schemaNote = "offline check used the " + schemaUsed + " schema"
 		}
@@ -148,7 +154,7 @@ func editNQEQuery(ctx context.Context, s *fwd.Session, raw json.RawMessage) (res
 				result.Deterministic, cx, result.Options{Mode: mode, NextActions: []string{"author-nqe-query"},
 					Evidence: []result.Evidence{result.NewEvidence(result.EvState, "nqelint", nil, map[string]any{"path": in.Path, "errors": errs}, "")},
 					Limits: []string{"nothing was changed; fix the errors (fwdctl nqe lint shows them with positions) and run again",
-						"if an error is `Record does not have field` for a field Forward accepts (a data file or custom collection under network.extensions, device.services behind its flag, virtual*, or device.securityPolicy, which exists only where the EXPERIMENTAL security-rules org property NQE_SECURITY_RULES_PANOS or NQE_SECURITY_RULES_FORTIOS is on), the default offline schema lacks it: the embedded schema is the product data model of this fwdctl release (security rules included from 26.10), and anything an organization adds, or a newer or older build, only its own live schema has. Run again with offline_check: org (this organization's own schema) or offline_check: features:<FLAG> (fwdctl nqe features lists the NQE feature flags)"}})
+						"if an error is `Record does not have field` for a field Forward accepts (a data file or custom collection under network.extensions, device.services behind its flag, virtual*, or device.securityPolicy, which exists only where the security-rules org property NQE_SECURITY_RULES_PANOS or NQE_SECURITY_RULES_FORTIOS is on: on by default from 26.12, experimental and off by default through 26.11), the default offline schema lacks it: the embedded schema is the product data model of this fwdctl release (security rules included from 26.10), and anything an organization adds, or a newer or older build, only its own live schema has. Run again with offline_check: org (this organization's own schema) or offline_check: features:<FLAG> (fwdctl nqe features lists the NQE feature flags)"}})
 		}
 	}
 	prior, err := s.OrgQuery(ctx, in.Path)
@@ -220,7 +226,7 @@ func editNQEQuery(ctx context.Context, s *fwd.Session, raw json.RawMessage) (res
 	if !in.Apply {
 		return result.Build(editNQEQueryName, result.OK, fmt.Sprintf("Dry run: would %s the library query at %s and commit it. Nothing was changed; run again with apply=true to make it", what, in.Path),
 			result.Deterministic, cx, result.Options{Mode: result.ModeDryRun, Changes: changes, Evidence: ev(nil), NextActions: next,
-				Limits: withNote([]string{"the commit is visible to everyone in the organization; the offline check proves the query parses and type-checks, not that it returns what you want (validate-nqe-query runs it)"}, schemaNote)})
+				Limits: withNote(withNote([]string{"the commit is visible to everyone in the organization; the offline check proves the query parses and type-checks, not that it returns what you want (validate-nqe-query runs it)"}, schemaNote), deprecated)})
 	}
 	if in.Delete {
 		err = s.DeleteOrgQuery(ctx, in.Path, title, "")
@@ -250,8 +256,13 @@ func editNQEQuery(ctx context.Context, s *fwd.Session, raw json.RawMessage) (res
 	if now != nil {
 		queryID = now.QueryID
 	}
-	return result.Build(editNQEQueryName, result.OK, fmt.Sprintf("Committed: %s the library query at %s", what, in.Path), result.Deterministic, cx,
-		result.Options{Mode: result.ModeApplied, Changes: changes, Evidence: ev(map[string]any{"held": true, "query_id": queryID}), NextActions: next})
+	r, err := result.Build(editNQEQueryName, result.OK, fmt.Sprintf("Committed: %s the library query at %s", what, in.Path), result.Deterministic, cx,
+		result.Options{Mode: result.ModeApplied, Changes: changes, Evidence: ev(map[string]any{"held": true, "query_id": queryID}), NextActions: next, Limits: withNote(nil, deprecated)})
+	if err == nil && !in.Delete && queryID != "" {
+		// the saved query is named, for its UI link
+		r.Names = append(r.Names, model.UIRef{Kind: "nqe_query", IDs: map[string]string{"Q": queryID}})
+	}
+	return r, err
 }
 
 func dirEv(d map[string]any) []result.Evidence {
@@ -260,7 +271,7 @@ func dirEv(d map[string]any) []result.Evidence {
 
 // discardNQEDraft drops the login's own uncommitted draft at one exact path, which is how a stray draft left in the NQE editor is removed. It never touches what is committed
 // and never discards more than that one path. The draft's source is recorded in before so the discard can be undone by saving it again.
-func discardNQEDraft(ctx context.Context, s *fwd.Session, in editNQEQueryInput) (result.Result, error) {
+func discardNQEDraft(ctx context.Context, s session.Session, in editNQEQueryInput) (result.Result, error) {
 	cx := result.Context{Scope: "account", State: "current"}
 	mode := result.ModeDryRun
 	if in.Apply {
@@ -310,7 +321,7 @@ func discardNQEDraft(ctx context.Context, s *fwd.Session, in editNQEQueryInput) 
 var orgLintMu sync.Mutex
 
 // lintWithSchema runs the offline check with the schema the caller asked for and says which one it used. skip returns no diagnostics.
-func lintWithSchema(ctx context.Context, s *fwd.Session, mode, src string) ([]nqelint.Diagnostic, string, error) {
+func lintWithSchema(ctx context.Context, s session.Session, mode, src string) ([]nqelint.Diagnostic, string, error) {
 	switch mode {
 	case "skip":
 		return nil, "skipped", nil

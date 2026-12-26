@@ -8,11 +8,11 @@ import (
 	"sort"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
 	"github.com/forwardnetworks/fwdctl/knowledge"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const inspectAccessName = "inspect-access"
@@ -40,7 +40,7 @@ type inspectAccessInput struct {
 
 // inspectAccess answers "what can this login do, why was something refused, who has access". It reads: Forward's session (the roles in effect for this login, ACG grants and
 // workspace inheritance included), the role model Forward's source defines, users and access control groups. It changes nothing.
-func inspectAccess(ctx context.Context, s *fwd.Session, raw json.RawMessage) (result.Result, error) {
+func inspectAccess(ctx context.Context, s session.Session, raw json.RawMessage) (result.Result, error) {
 	var in inspectAccessInput
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return result.Result{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
@@ -87,13 +87,13 @@ func highestNetworkRole(model *knowledge.RBAC, roles map[string]string) (string,
 	return best, at
 }
 
-func session(ctx context.Context, s *fwd.Session) (*forward.UserSession, error) {
-	us, _, err := s.Client.Users.CurrentSession(ctx)
+func currentSession(ctx context.Context, s session.Session) (*domain.UserSession, error) {
+	us, _, err := s.API().Users.CurrentSession(ctx)
 	return us, err
 }
 
-func accessMe(ctx context.Context, s *fwd.Session, in inspectAccessInput, cx result.Context) (result.Result, error) {
-	us, err := session(ctx, s)
+func accessMe(ctx context.Context, s session.Session, in inspectAccessInput, cx result.Context) (result.Result, error) {
+	us, err := currentSession(ctx, s)
 	if err != nil {
 		return accessError(err, cx, "read this login's own session")
 	}
@@ -150,7 +150,7 @@ func accessMe(ctx context.Context, s *fwd.Session, in inspectAccessInput, cx res
 }
 
 // accessExplain says why an operation was refused and what resolves it, from the operation a 403 names and the roles this login holds.
-func accessExplain(ctx context.Context, s *fwd.Session, in inspectAccessInput, cx result.Context) (result.Result, error) {
+func accessExplain(ctx context.Context, s session.Session, in inspectAccessInput, cx result.Context) (result.Result, error) {
 	text := strings.TrimSpace(in.Error + " " + in.Operation)
 	if strings.TrimSpace(text) == "" {
 		return result.Result{}, fmt.Errorf("%w: view explain needs operation (EDIT_CHECKS) or error (Forward's 403 text)", ErrInvalidInput)
@@ -175,7 +175,7 @@ func accessExplain(ctx context.Context, s *fwd.Session, in inspectAccessInput, c
 		return result.NewUnknown(inspectAccessName, fmt.Sprintf("%s is not an operation this build knows (it may be newer than the role model)", name), cx,
 			[]string{"the role model comes from Forward's source at build time; ask an organization administrator what the operation needs"}, result.Options{})
 	}
-	us, err := session(ctx, s)
+	us, err := currentSession(ctx, s)
 	if err != nil {
 		return accessError(err, cx, "read this login's roles to compare")
 	}
@@ -243,13 +243,13 @@ func needsText(op *knowledge.RBACOp) string {
 	return "network role " + op.MinRole + " or higher on the network (or organization administrator)"
 }
 
-func accessUsers(ctx context.Context, s *fwd.Session, in inspectAccessInput, cx result.Context) (result.Result, error) {
-	users, _, err := s.Client.Users.ListWithRoles(ctx)
+func accessUsers(ctx context.Context, s session.Session, in inspectAccessInput, cx result.Context) (result.Result, error) {
+	users, _, err := s.API().Users.ListWithRoles(ctx)
 	if err != nil {
 		return accessError(err, cx, "list users with their roles")
 	}
-	names, _, _ := s.Client.AccessControl.GroupNames(ctx)
-	tfa, _, tfaErr := s.Client.Users.TwoFactorStatuses(ctx)
+	names, _, _ := s.API().AccessControl.GroupNames(ctx)
+	tfa, _, tfaErr := s.API().Users.TwoFactorStatuses(ctx)
 	m := strings.ToLower(strings.TrimSpace(in.Match + in.User))
 	var rows []map[string]any
 	var extra []string
@@ -275,7 +275,7 @@ func accessUsers(ctx context.Context, s *fwd.Session, in inspectAccessInput, cx 
 				nets = append(nets, map[string]string{"id": string(n.ID), "name": n.Name, "role": n.Role})
 			}
 			row["accessible_networks"] = nets
-			if ur, _, rerr := s.Client.Users.Roles(ctx, string(u.ID)); rerr != nil {
+			if ur, _, rerr := s.API().Users.Roles(ctx, string(u.ID)); rerr != nil {
 				extra = append(extra, "the system roles and supported organizations of "+u.Username+" could not be read: "+rerr.Error())
 			} else if ur != nil {
 				// Forward-internal roles, and the organizations this user supports (an unexpired supported-org grant is how support access works; there is no SUPPORT system role)
@@ -307,12 +307,12 @@ func accessUsers(ctx context.Context, s *fwd.Session, in inspectAccessInput, cx 
 		Evidence: []result.Evidence{result.NewEvidence(result.EvState, "listUsers", nil, map[string]any{"total": len(rows), "offset": in.Offset, "users": win}, finding)}, NextActions: []string{"edit-access"}})
 }
 
-func accessGroups(ctx context.Context, s *fwd.Session, in inspectAccessInput, cx result.Context) (result.Result, error) {
-	groups, _, err := s.Client.AccessControl.ListGroups(ctx)
+func accessGroups(ctx context.Context, s session.Session, in inspectAccessInput, cx result.Context) (result.Result, error) {
+	groups, _, err := s.API().AccessControl.ListGroups(ctx)
 	if err != nil {
 		return accessError(err, cx, "list access control groups")
 	}
-	labels, _, _ := s.Client.AccessControl.DeviceAccessLabelNames(ctx)
+	labels, _, _ := s.API().AccessControl.DeviceAccessLabelNames(ctx)
 	m := strings.ToLower(strings.TrimSpace(in.Match))
 	var rows []map[string]any
 	for _, g := range groups {

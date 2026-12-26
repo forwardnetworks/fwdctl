@@ -3,6 +3,7 @@ package skills_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -165,7 +166,17 @@ func TestEditOrgPropertyOnAnotherOrganization(t *testing.T) {
 	in := func(extra string) string {
 		return `{"org_id":"1707","property":"predict_model_ospf","value":"true"` + extra + `}`
 	}
-	r, _ := mustRun(t, "edit-org-property", routes, in(""))
+	// a read with org_id reads the target organization's value, never the login's own (GET /api/config fails the test)
+	r, _ := mustRun(t, "edit-org-property", routes, `{"org_id":"1707","property":"predict_model_ospf"}`)
+	if r.Status != result.OK || len(puts) != 0 || r.Mode == result.ModeApplied || r.Evidence[0].Detail["value"] != "false" || !strings.Contains(r.Finding+jsonOf(r), "1707") {
+		t.Fatalf("a read with org_id reads that organization: %s %q %v puts=%v", r.Status, r.Finding, r.Evidence[0].Detail, puts)
+	}
+	ospf = true
+	if r, _ = mustRun(t, "edit-org-property", routes, `{"org_id":"1707","property":"predict_model_ospf"}`); r.Evidence[0].Detail["value"] != "true" {
+		t.Fatalf("the read follows the target organization's value: %v", r.Evidence[0].Detail)
+	}
+	ospf = false
+	r, _ = mustRun(t, "edit-org-property", routes, in(""))
 	b := jsonOf(r)
 	if r.Mode != result.ModeDryRun || len(puts) != 0 || !strings.Contains(b, "1707") || !strings.Contains(b, "Example Org") || !strings.Contains(b, "PREDICT_MODEL_OSPF") {
 		t.Fatalf("dry run: %s %v %s", r.Mode, puts, b)
@@ -243,5 +254,51 @@ func TestSupportOnlyPropertyWithASupportLoginButNoOrgIDIsStillRefused(t *testing
 	}
 	if r.Status != result.Failed || !strings.Contains(r.Finding, "Refused") || writes(srv) != 0 {
 		t.Fatalf("a support login without org_id must not unlock a NONE property: %s %s writes=%d", r.Status, r.Finding, writes(srv))
+	}
+}
+
+// A run that names a property and gives no value, clear or apply reads that one property: its whole value, its default, whether the organization overrides it,
+// its risk and who may change it. It writes nothing, is not refused for a property only Forward support may change (a read is not a change), and a name Forward
+// does not define fails as before. The list's clipped value says "run the property to see all of it", so this run must exist.
+func TestOrgPropertyNamedWithNoValueIsARead(t *testing.T) {
+	long := strings.Repeat("10.0.0.0/8,", 30)
+	effective, configured, written := map[string]any{"advanced_reachability_analysis": "ASYNC", "client_package": "2.0", "zz_new_property": long}, map[string]any{"advanced_reachability_analysis": "ASYNC"}, map[string]string{}
+	r, srv := mustRun(t, "edit-org-property", orgPropRoutes(effective, configured, written), `{"property":"advanced_reachability_analysis"}`)
+	if r.Status != result.OK || writes(srv) != 0 || len(written) != 0 || len(r.Changes) != 0 || r.Mode == result.ModeApplied {
+		t.Fatalf("a named property with no value is a read: %s %q mode=%s changes=%d writes=%d", r.Status, r.Finding, r.Mode, len(r.Changes), writes(srv))
+	}
+	d := r.Evidence[0].Detail
+	if d["property"] != "ADVANCED_REACHABILITY_ANALYSIS" || d["value"] != "ASYNC" || d["overridden"] != true || d["default"] != "ON_DEMAND" || d["who_can_change"] == nil || d["risk"] == nil {
+		t.Errorf("the read gives value, default, overridden, risk and who can change it: %v", d)
+	}
+	if !strings.Contains(r.Finding, "ASYNC") || !strings.Contains(r.Finding, "ON_DEMAND") {
+		t.Errorf("the finding says the value and the default: %q", r.Finding)
+	}
+	// the whole value, not the list's clipped one
+	r, _ = mustRun(t, "edit-org-property", orgPropRoutes(effective, configured, written), `{"property":"ZZ_NEW_PROPERTY"}`)
+	if r.Status != result.OK || r.Evidence[0].Detail["value"] != long {
+		t.Errorf("a read shows the whole value: %s %v", r.Status, r.Evidence[0].Detail["value"])
+	}
+	// reading a support-only property is not refused
+	r, srv = mustRun(t, "edit-org-property", orgPropRoutes(effective, configured, written), `{"property":"CLIENT_PACKAGE"}`)
+	if r.Status != result.OK || writes(srv) != 0 || r.Evidence[0].Detail["value"] != "2.0" {
+		t.Errorf("a read of a support-only property is a read, not a refusal: %s %q", r.Status, r.Finding)
+	}
+	if len(knowledge.OrgPropertyNames()) > 0 && !strings.Contains(r.Evidence[0].Detail["who_can_change"].(string), "Forward support") {
+		t.Errorf("it says who can change it: %v", r.Evidence[0].Detail["who_can_change"])
+	}
+	// a name Forward does not define
+	r, srv = mustRun(t, "edit-org-property", orgPropRoutes(effective, configured, written), `{"property":"NOT_A_PROPERTY"}`)
+	if r.Status != result.Failed || !strings.Contains(r.Finding, "defines no organization property") || writes(srv) != 0 {
+		t.Errorf("%s %q", r.Status, r.Finding)
+	}
+	// apply with nothing to write is still an input error, never a read that looks applied
+	for _, in := range []string{`{"property":"ADVANCED_REACHABILITY_ANALYSIS","apply":true}`, `{"property":"ADVANCED_REACHABILITY_ANALYSIS","confirm":"ADVANCED_REACHABILITY_ANALYSIS"}`} {
+		if _, _, err := runSkill(t, "edit-org-property", orgPropRoutes(effective, configured, written), in); !errors.Is(err, skills.ErrInvalidInput) {
+			t.Errorf("%s: want an input error, got %v", in, err)
+		}
+	}
+	if len(written) != 0 {
+		t.Errorf("nothing is written: %v", written)
 	}
 }

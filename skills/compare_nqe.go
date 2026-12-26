@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 	"sort"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/model"
+	"github.com/forwardnetworks/fwdctl/modelport"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const compareNQEName = "compare-nqe-results"
@@ -33,7 +35,7 @@ const (
 	maxDiffRows     = 100
 )
 
-func compareNQE(ctx context.Context, s *fwd.Session, raw json.RawMessage) (result.Result, error) {
+func compareNQE(ctx context.Context, s session.Session, raw json.RawMessage) (result.Result, error) {
 	var in compareNQEInput
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return result.Result{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
@@ -56,29 +58,29 @@ func compareNQE(ctx context.Context, s *fwd.Session, raw json.RawMessage) (resul
 	if err != nil {
 		return result.Result{}, err
 	}
-	cx := fwd.Context(in.NetworkID, after)
-	if !fwd.IsReady(before) || !fwd.IsReady(after) {
+	cx := modelport.SnapshotContext(in.NetworkID, after)
+	if !session.IsReady(before) || !session.IsReady(after) {
 		return result.NewUnknown(compareNQEName, "Both snapshots must be processed to compare them", cx,
-			[]string{fmt.Sprintf("before snapshot is %s, after snapshot is %s; nothing was compared", fwd.StateOf(before), fwd.StateOf(after))},
+			[]string{fmt.Sprintf("before snapshot is %s, after snapshot is %s; nothing was compared", session.StateOf(before), session.StateOf(after))},
 			result.Options{NextActions: []string{"investigate-collection-failure"}})
 	}
 	var limits []string
-	if fwd.IsPredicted(before) || fwd.IsPredicted(after) {
+	if session.IsPredicted(before) || session.IsPredicted(after) {
 		limits = append(limits, "one snapshot is a prediction: the difference is between a collected state and a prediction, not two collected states")
 	}
 	d, err := s.DiffNQE(ctx, in.BeforeSnapshotID, in.AfterSnapshotID, in.QueryID, in.CommitID, int32(in.Limit))
-	if fwd.NotFound(err) {
+	if session.NotFound(err) {
 		return result.NewUnknown(compareNQEName, fmt.Sprintf("Forward has no committed query %q to compare", in.QueryID), cx,
 			append(limits, "only queries committed to the NQE library can be compared; use find-nqe-query to get an id"), result.Options{NextActions: []string{"find-nqe-query"}})
 	}
 	if err != nil {
 		return result.Result{}, err
 	}
-	sid := fwd.SnapshotIDPtr(after)
+	sid := session.SnapshotIDPtr(after)
 	if len(d.Rows) == 0 {
 		// A query that returns nothing in either snapshot differs by nothing. Check that it returns rows, or the
 		// comparison proved nothing.
-		out, err := s.RunNQE(ctx, in.NetworkID, fwd.NQERun{QueryID: in.QueryID, SnapshotID: in.AfterSnapshotID, Limit: 1})
+		out, err := s.RunNQE(ctx, in.NetworkID, model.NQERun{QueryID: in.QueryID, SnapshotID: in.AfterSnapshotID, Limit: 1})
 		if err != nil {
 			return result.Result{}, err
 		}
@@ -97,10 +99,10 @@ func compareNQE(ctx context.Context, s *fwd.Session, raw json.RawMessage) (resul
 		byType[r.Type]++
 		row := map[string]any{"type": r.Type}
 		if r.Before != nil {
-			row["before"] = fwd.Records([]forward.NQERecord{*r.Before})[0]
+			row["before"] = session.Records([]domain.NQERecord{*r.Before})[0]
 		}
 		if r.After != nil {
-			row["after"] = fwd.Records([]forward.NQERecord{*r.After})[0]
+			row["after"] = session.Records([]domain.NQERecord{*r.After})[0]
 		}
 		rows = append(rows, row)
 	}

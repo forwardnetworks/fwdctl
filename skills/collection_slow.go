@@ -7,10 +7,11 @@ import (
 	"sort"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/modelport"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // maxNoDuration is how many devices without a recorded collection are listed by name.
@@ -32,7 +33,7 @@ type slowSummary struct {
 	parallelism            float64
 	byType, byConn         map[string]*slowAgg
 	errorsByType           map[string]int
-	m                      *forward.SnapshotCollectionMetrics
+	m                      *domain.SnapshotCollectionMetrics
 	cmds                   []*cmdRollup // every slowest-command rollup (not only the top shown), for the custom group rollup
 }
 
@@ -46,7 +47,7 @@ type cmdRollup struct {
 }
 
 // runOrigin is the start of the run in Forward's clock: the collection's own start when it precedes every device, else the first device's start. ok is false when no device has one.
-func runOrigin(m *forward.SnapshotCollectionMetrics) (int64, bool) {
+func runOrigin(m *domain.SnapshotCollectionMetrics) (int64, bool) {
 	var first int64 = math.MaxInt64
 	for _, d := range m.Devices {
 		if d.CollectionStartTimeMillis != nil {
@@ -62,7 +63,7 @@ func runOrigin(m *forward.SnapshotCollectionMetrics) (int64, bool) {
 	return first, true
 }
 
-func summariseSlow(m *forward.SnapshotCollectionMetrics, filter string) *slowSummary {
+func summariseSlow(m *domain.SnapshotCollectionMetrics, filter string) *slowSummary {
 	sm := &slowSummary{m: m, stats: map[string]any{}, errorsByType: map[string]int{}}
 	var durs []int64
 	origin, haveOrigin := runOrigin(m)
@@ -147,8 +148,8 @@ func summariseSlow(m *forward.SnapshotCollectionMetrics, filter string) *slowSum
 		}
 		return sm.cmds[i].command < sm.cmds[j].command
 	})
-	sm.byType = slowGroupMap(m.Devices, func(d forward.DeviceCollectionMetrics) string { return d.DeviceType }, filter)
-	sm.byConn = slowGroupMap(m.Devices, func(d forward.DeviceCollectionMetrics) string { return d.ConnTypeDisplayName }, filter)
+	sm.byType = slowGroupMap(m.Devices, func(d domain.DeviceCollectionMetrics) string { return d.DeviceType }, filter)
+	sm.byConn = slowGroupMap(m.Devices, func(d domain.DeviceCollectionMetrics) string { return d.ConnTypeDisplayName }, filter)
 	sm.stats["by_device_type"], sm.stats["by_connection"] = topSlowGroups(sm.byType, 8), topSlowGroups(sm.byConn, 8)
 	sm.stats["device_type_groups"], sm.stats["connection_groups"] = len(sm.byType), len(sm.byConn)
 	if len(sm.errorsByType) > 0 {
@@ -164,9 +165,9 @@ func summariseSlow(m *forward.SnapshotCollectionMetrics, filter string) *slowSum
 // total device time, the run's wall time, the average number of devices collected at once beside the collector's configured concurrency, how many were in flight over time, and groups
 // by device type and connection. compare_to_snapshot_id sets a second collection beside it. Forward keeps one slowest command per device, not every command, and nothing for an
 // imported or partially collected snapshot.
-func slowCollection(ctx context.Context, s *fwd.Session, in collectionInput, cx result.Context) (result.Result, error) {
-	m, err := s.CollectionMetrics(ctx, in.NetworkID, fwd.SnapshotID(cx))
-	if fwd.NotFound(err) {
+func slowCollection(ctx context.Context, s session.Session, in collectionInput, cx result.Context) (result.Result, error) {
+	m, err := s.CollectionMetrics(ctx, in.NetworkID, modelport.SnapshotID(cx))
+	if session.NotFound(err) {
 		return result.NewUnknown(collectionFailureName, "Forward holds no collection metrics for this snapshot", cx,
 			[]string{"collection metrics are not saved for an imported or partially collected snapshot, so nothing was measured"}, result.Options{})
 	}
@@ -203,10 +204,10 @@ func slowCollection(ctx context.Context, s *fwd.Session, in collectionInput, cx 
 				stats["concurrency_in_use_percent"] = sm.parallelism / float64(conc) * 100
 			}
 		}
-		if os, _, oerr := s.Client.Collectors.GetOrganizationSettings(ctx); oerr != nil {
+		if os, _, oerr := s.API().Collectors.GetOrganizationSettings(ctx); oerr != nil {
 			limits = append(limits, "the organization's collection settings could not be read ("+oerr.Error()+"), so the per-device collection timeout is not compared with the run")
 		} else if os != nil {
-			tm := forward.DefaultDeviceCollectionTimeoutMinutes
+			tm := domain.DefaultDeviceCollectionTimeoutMinutes
 			if os.DeviceCollectionTimeoutMins != nil {
 				tm = *os.DeviceCollectionTimeoutMins
 			}
@@ -234,7 +235,7 @@ func slowCollection(ctx context.Context, s *fwd.Session, in collectionInput, cx 
 	if in.CompareToSnapshotID != "" {
 		bm, berr := s.CollectionMetrics(ctx, in.NetworkID, in.CompareToSnapshotID)
 		switch {
-		case fwd.NotFound(berr) || (berr == nil && (bm == nil || len(bm.Devices) == 0)):
+		case session.NotFound(berr) || (berr == nil && (bm == nil || len(bm.Devices) == 0)):
 			limits = append(limits, fmt.Sprintf("Forward holds no collection metrics for compare_to_snapshot_id %s (an imported, reprocessed or partially collected snapshot keeps none), so there is nothing to compare with", in.CompareToSnapshotID))
 		case berr != nil:
 			return result.Result{}, berr
@@ -268,7 +269,7 @@ func slowCollection(ctx context.Context, s *fwd.Session, in collectionInput, cx 
 			if concDefault {
 				finding += fmt.Sprintf(" (collector %s runs %d at once, the default)", c["name"], concurrency)
 			} else {
-				finding += fmt.Sprintf(" (collector %s is configured for %d at once, not the default %d)", c["name"], concurrency, forward.DefaultCollectorConcurrency)
+				finding += fmt.Sprintf(" (collector %s is configured for %d at once, not the default %d)", c["name"], concurrency, domain.DefaultCollectorConcurrency)
 			}
 		}
 	}
@@ -314,7 +315,7 @@ func slowCollection(ctx context.Context, s *fwd.Session, in collectionInput, cx 
 		case timedOut > 0:
 			var names []string
 			for _, r := range run["subtasks"].([]map[string]any) {
-				if r["status"] == forward.CollectorTaskTimedOut && len(names) < 5 {
+				if r["status"] == domain.CollectorTaskTimedOut && len(names) < 5 {
 					names = append(names, fmt.Sprint(r["description"]))
 				}
 			}
@@ -341,7 +342,7 @@ const maxInFlightBuckets = 48
 
 // inFlightProfile is how many devices were being collected over the run: the average per bucket (5 minutes, longer when the run is), the peak and when the profile first reached
 // 90% of it, and when 50%, 90%, 99% and all devices had finished. It needs each device's own start time; nil when none has one.
-func inFlightProfile(m *forward.SnapshotCollectionMetrics) map[string]any {
+func inFlightProfile(m *domain.SnapshotCollectionMetrics) map[string]any {
 	type span struct{ s, e int64 }
 	var spans []span
 	var first, last int64 = math.MaxInt64, 0
@@ -584,7 +585,7 @@ func compareSlow(cur, base *slowSummary, baseID string) *slowComparison {
 	return &slowComparison{summary: summary, detail: detail}
 }
 
-func slowGroupMap(devs []forward.DeviceCollectionMetrics, label func(forward.DeviceCollectionMetrics) string, filter string) map[string]*slowAgg {
+func slowGroupMap(devs []domain.DeviceCollectionMetrics, label func(domain.DeviceCollectionMetrics) string, filter string) map[string]*slowAgg {
 	groups := map[string]*slowAgg{}
 	for _, d := range devs {
 		if !matchesDeviceFilter(d.DeviceName, filter) {
@@ -658,7 +659,7 @@ func errorLabel(e string) string {
 
 // attachSlowestCommands adds the rollup of devices' slowest commands by text (top 10) with the custom command group that holds each, and the rollup by group. Forward keeps one command per device, so both are a lower bound on a
 // command's or a group's cost, never the sum of what it took.
-func attachSlowestCommands(ctx context.Context, s *fwd.Session, networkID string, sm *slowSummary, stats map[string]any, limits *[]string) {
+func attachSlowestCommands(ctx context.Context, s session.Session, networkID string, sm *slowSummary, stats map[string]any, limits *[]string) {
 	if len(sm.cmds) == 0 {
 		return
 	}
@@ -748,8 +749,8 @@ func matchesDeviceFilter(name, filter string) bool {
 
 // addSetupCohorts groups the devices' collection times by the controller-managed setup that collects them (its controllers and managed devices) against every other device, so the cohorts compare in one call:
 // stats.by_setup rows name the setup, the devices, their total and median time and the slowest. Nothing is added when the network has no setup or the list cannot be read.
-func addSetupCohorts(ctx context.Context, s *fwd.Session, networkID string, sm *slowSummary, limits *[]string) {
-	setups, _, err := s.Client.ControllerManagedSetups.List(ctx, networkID)
+func addSetupCohorts(ctx context.Context, s session.Session, networkID string, sm *slowSummary, limits *[]string) {
+	setups, _, err := s.API().ControllerManagedSetups.List(ctx, networkID)
 	if err != nil || len(setups) == 0 {
 		return
 	}

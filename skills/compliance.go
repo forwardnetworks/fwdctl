@@ -8,9 +8,11 @@ import (
 	"sort"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
+	"github.com/forwardnetworks/fwdctl/model"
+	"github.com/forwardnetworks/fwdctl/modelport"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const complianceName = "check-network-compliance"
@@ -60,7 +62,7 @@ type policyTally struct {
 	cited       int // how many failing checks to cite as evidence
 }
 
-func checkNetworkCompliance(ctx context.Context, s *fwd.Session, raw json.RawMessage) (result.Result, error) {
+func checkNetworkCompliance(ctx context.Context, s session.Session, raw json.RawMessage) (result.Result, error) {
 	var in complianceInput
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return result.Result{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
@@ -83,20 +85,20 @@ func checkNetworkCompliance(ctx context.Context, s *fwd.Session, raw json.RawMes
 	}
 	useChecks := in.UseChecks || len(in.CheckIDs) > 0
 	if !useChecks && in.NQE == nil {
-		return result.NewError(complianceName, "give use_checks (or check_ids) and/or an nqe policy", fwd.Context(in.NetworkID, nil)), nil
+		return result.NewError(complianceName, "give use_checks (or check_ids) and/or an nqe policy", modelport.SnapshotContext(in.NetworkID, nil)), nil
 	}
 	snap, err := resolveSnapshot(ctx, s, in.NetworkID, in.SnapshotID)
 	if err != nil {
 		return result.Result{}, err
 	}
-	cx := fwd.Context(in.NetworkID, snap)
-	if !fwd.IsReady(snap) {
+	cx := modelport.SnapshotContext(in.NetworkID, snap)
+	if !session.IsReady(snap) {
 		return result.NewUnknown(complianceName, "No processed snapshot is available to evaluate", cx,
 			[]string{"no processed snapshot; nothing was evaluated"},
 			result.Options{NextActions: []string{"investigate-collection-failure"}})
 	}
-	sid := fwd.SnapshotIDPtr(snap)
-	snapID := fwd.SnapshotID(cx)
+	sid := session.SnapshotIDPtr(snap)
+	snapID := modelport.SnapshotID(cx)
 	var t policyTally
 	t.cited = in.Limit
 	if t.cited <= 0 {
@@ -136,7 +138,7 @@ func checkNetworkCompliance(ctx context.Context, s *fwd.Session, raw json.RawMes
 		result.Deterministic, cx, result.Options{Limits: t.limits, Evidence: ev})
 }
 
-func evalChecks(ctx context.Context, s *fwd.Session, snapID string, sid *string, ids []string, t *policyTally) error {
+func evalChecks(ctx context.Context, s session.Session, snapID string, sid *string, ids []string, t *policyTally) error {
 	checks, err := s.Checks(ctx, snapID)
 	if err != nil {
 		return err
@@ -168,7 +170,7 @@ func evalChecks(ctx context.Context, s *fwd.Session, snapID string, sid *string,
 		}
 		checks = kept
 	}
-	disabled, enabled := 0, []fwd.CheckState{}
+	disabled, enabled := 0, []model.CheckState{}
 	for _, c := range checks {
 		if c.Enabled {
 			enabled = append(enabled, c)
@@ -180,7 +182,7 @@ func evalChecks(ctx context.Context, s *fwd.Session, snapID string, sid *string,
 		t.limits = append(t.limits, fmt.Sprintf("%d disabled check(s) were not evaluated", disabled))
 	}
 	var unevaluated []string
-	var failing []fwd.CheckState
+	var failing []model.CheckState
 	for _, c := range enabled {
 		switch {
 		case c.Status == "FAIL":
@@ -217,15 +219,15 @@ func evalChecks(ctx context.Context, s *fwd.Session, snapID string, sid *string,
 	return nil
 }
 
-func evalNQE(ctx context.Context, s *fwd.Session, networkID, snapID string, sid *string, p *nqePolicy, t *policyTally) error {
+func evalNQE(ctx context.Context, s session.Session, networkID, snapID string, sid *string, p *nqePolicy, t *policyTally) error {
 	name := firstNonEmpty(p.Name, p.QueryID, "nqe policy")
 	if p.Query == "" && p.QueryID == "" {
 		t.limits = append(t.limits, name+": no violations query given")
 		t.unevaluated++
 		return nil
 	}
-	viol, err := s.RunNQE(ctx, networkID, fwd.NQERun{Query: p.Query, QueryID: p.QueryID, Parameters: p.Parameters, SnapshotID: snapID})
-	if errors.Is(err, fwd.ErrSnapshotNotReady) {
+	viol, err := s.RunNQE(ctx, networkID, model.NQERun{Query: p.Query, QueryID: p.QueryID, Parameters: p.Parameters, SnapshotID: snapID})
+	if errors.Is(err, model.ErrSnapshotNotReady) {
 		t.limits = append(t.limits, name+": "+err.Error())
 		t.unevaluated++
 		return nil
@@ -235,7 +237,7 @@ func evalNQE(ctx context.Context, s *fwd.Session, networkID, snapID string, sid 
 	}
 	scope := int64(-1)
 	if p.ScopeQuery != "" || p.ScopeQueryID != "" {
-		sc, err := s.RunNQE(ctx, networkID, fwd.NQERun{Query: p.ScopeQuery, QueryID: p.ScopeQueryID, Parameters: p.Parameters, SnapshotID: snapID, Limit: 1})
+		sc, err := s.RunNQE(ctx, networkID, model.NQERun{Query: p.ScopeQuery, QueryID: p.ScopeQueryID, Parameters: p.Parameters, SnapshotID: snapID, Limit: 1})
 		if err != nil {
 			return err
 		}
@@ -291,7 +293,7 @@ func firstNonEmpty(v ...string) string {
 }
 
 // rowsNotViolations says whether the rows carry a `violation` column and how many of the rows read are not true.
-func rowsNotViolations(items []forward.NQERecord) (has bool, not int) {
+func rowsNotViolations(items []domain.NQERecord) (has bool, not int) {
 	for _, it := range items {
 		raw, ok := it["violation"]
 		if !ok {

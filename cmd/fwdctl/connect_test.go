@@ -96,3 +96,41 @@ func TestProfileSelectsANamedSavedConnection(t *testing.T) {
 		t.Errorf("--profile and --config together are ambiguous")
 	}
 }
+
+// An exported FORWARD_UI_URL belongs to the exported FORWARD_URL: when a flag, profile, config or token file moves the login to
+// another Forward, it is dropped, so links never put one instance's ids on another's host. Left alone, it stays.
+func TestAnExportedUIURLIsDroppedWhenTheLoginMovesToAnotherForward(t *testing.T) {
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "none.json")
+	if err := os.WriteFile(cfg, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tok := filepath.Join(dir, "other.netrc")
+	if err := os.WriteFile(tok, []byte("machine other.example\nlogin u\npassword p\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"FORWARD_USERNAME", "FORWARD_PASSWORD", "FORWARD_SUPPORT_TOKEN_FILE"} {
+		t.Setenv(k, "")
+	}
+	cases := []struct {
+		name    string
+		envURL  string
+		o       connOptions
+		keepsUI bool
+	}{
+		{"nothing moves the login", "https://main.example", connOptions{configFile: cfg}, true},
+		{"--url names the same Forward", "https://main.example", connOptions{configFile: cfg, url: "https://main.example"}, true},
+		{"--url names another Forward", "https://main.example", connOptions{configFile: cfg, url: "https://other.example"}, false},
+		{"a token file fills an empty FORWARD_URL", "", connOptions{configFile: cfg, tokenFile: tok}, false},
+	}
+	for _, c := range cases {
+		t.Setenv("FORWARD_URL", c.envURL)
+		t.Setenv("FORWARD_UI_URL", "https://ui.main.example")
+		if err := applyConnectionOptions(c.o); err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if got := os.Getenv("FORWARD_UI_URL") != ""; got != c.keepsUI {
+			t.Errorf("%s: FORWARD_UI_URL kept = %v, want %v (FORWARD_URL now %q)", c.name, got, c.keepsUI, os.Getenv("FORWARD_URL"))
+		}
+	}
+}

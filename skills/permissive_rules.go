@@ -7,8 +7,9 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/modelport"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // View permissive_rules of check-network-compliance: PAN-OS firewall rules that permit "any" source, "any" destination or any service, read from the ACL entries Forward models (the same entries,
@@ -172,17 +173,17 @@ func findPermissive(entries []*permissiveEntry) []permissiveFinding {
 }
 
 // permissiveRules is view permissive_rules.
-func permissiveRules(ctx context.Context, s *fwd.Session, in complianceInput) (result.Result, error) {
+func permissiveRules(ctx context.Context, s session.Session, in complianceInput) (result.Result, error) {
 	snap, err := resolveSnapshot(ctx, s, in.NetworkID, in.SnapshotID)
 	if err != nil {
 		return result.Result{}, err
 	}
-	cx := fwd.Context(in.NetworkID, snap)
-	if !fwd.IsReady(snap) {
+	cx := modelport.SnapshotContext(in.NetworkID, snap)
+	if !session.IsReady(snap) {
 		return result.NewUnknown(complianceName, "No processed snapshot is available to read the firewall rules from", cx,
 			[]string{"no processed snapshot; nothing was read"}, result.Options{NextActions: []string{"investigate-collection-failure"}})
 	}
-	sid := fwd.SnapshotID(cx)
+	sid := modelport.SnapshotID(cx)
 	counts, _, ctrunc, err := s.RunNQEAll(ctx, in.NetworkID, sid, shadowCountsQuery, maxShadowRows)
 	if err != nil {
 		return result.Result{}, err
@@ -210,7 +211,7 @@ func permissiveRules(ctx context.Context, s *fwd.Session, in complianceInput) (r
 		}
 	}
 	limits := []string{
-		"the comparison uses the layer 3 and 4 match Forward models for an ACL entry (addresses, protocol, ports). A firewall rule can also require an application, user, URL category or schedule, which the ACL entries do not carry (device.securityPolicy has them but is EXPERIMENTAL, off by default, and is not read here): an 'any' rule with such a condition is narrower than it looks, so a finding is a candidate to confirm in the rule base, not proof",
+		"the comparison uses the layer 3 and 4 match Forward models for an ACL entry (addresses, protocol, ports). A firewall rule can also require an application, user, URL category or schedule, which the ACL entries do not carry (device.securityPolicy has them, on by default from Forward 26.12, experimental and off by default through 26.11, and is not read here): an 'any' rule with such a condition is narrower than it looks, so a finding is a candidate to confirm in the rule base, not proof",
 		"'any' means an address set that covers the whole address space, or an entry with no address set at all (Forward models some any rules that way; the finding says which). Negated addresses, address objects Forward cannot resolve (dynamic groups, external lists, FQDNs) and services that use the application default are not visible in the entries, and they can make a rule LOOK like any (a false candidate) unless Forward marks the entry over-approximated: confirm in the rule base",
 		"only zone-based PAN-OS rules are read; a rule with no zone scope, a default rule, a rule marked over-approximated and a rule that does not permit are not analyzed (counted in the evidence). Other vendors' rules are not read: the vendor must be one whose rule model was checked",
 		"a rule with several service combinations is several entries with one name: it is reported once, at its worst entry, with how many of its entries are permissive",
@@ -267,7 +268,7 @@ func permissiveRules(ctx context.Context, s *fwd.Session, in complianceInput) (r
 	shown, omitted := result.Cap(findings, limit, "permissive rule candidates", "give limit to see more")
 	detail["findings"] = shown
 	opts := result.Options{Limits: limits, Omitted: omitted, NextActions: []string{"inspect-device-files", "verify-change", "plan-security-posture"},
-		Evidence: []result.Evidence{result.NewEvidence(result.EvPolicy, "permissiveRules", fwd.SnapshotIDPtr(snap), detail, scopeLine)}}
+		Evidence: []result.Evidence{result.NewEvidence(result.EvPolicy, "permissiveRules", session.SnapshotIDPtr(snap), detail, scopeLine)}}
 	if len(findings) == 0 {
 		return result.NewUnknown(complianceName, fmt.Sprintf("No analyzed rule permits any source, any destination or any service: %s. That is not proof the rule base is tight (see the limits)", scopeLine), cx, limits, opts)
 	}

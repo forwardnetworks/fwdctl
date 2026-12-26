@@ -6,7 +6,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/model"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // featureDef is one organization property the skills depend on, or that gates preview behaviour they touch. Level and Admin are Forward's own
@@ -126,7 +127,7 @@ func adminWho(admin string) string {
 	case "ANYWHERE":
 		return "an organization administrator (any deployment) or Forward support"
 	case "ON_PREMISES":
-		return "an organization administrator of an on-premises Forward, or Forward support; not on SaaS"
+		return "an organization administrator only on an on-premises Forward; on SaaS, Forward support only (a support login acting on the organization by org_id)"
 	}
 	return "Forward support or a Forward admin only (not an organization administrator)"
 }
@@ -134,7 +135,7 @@ func adminWho(admin string) string {
 // featureSource says at which level the effective value comes from, as far as the API tells: an organization override, a deployment-level change of the
 // default (the deployment default differs from the value compiled into the build, so every organization without an override gets it), or the built-in default.
 // It is empty when the views needed were not read. It never says who set it or when: the API does not.
-func featureSource(c fwd.OrgConfig, prop string) string {
+func featureSource(c model.OrgConfig, prop string) string {
 	if c.Overridden == nil || c.NonDefault == nil || c.Configured == nil {
 		return ""
 	}
@@ -152,7 +153,7 @@ func featureSource(c fwd.OrgConfig, prop string) string {
 
 // featuresBlock renders the curated feature table from what the configuration API returned. Nothing here is guessed: a property the API does not return is
 // said to be not returned, and a source that could not be read is named.
-func featuresBlock(c fwd.OrgConfig) (map[string]any, []string) {
+func featuresBlock(c model.OrgConfig) (map[string]any, []string) {
 	var limits []string
 	sources := map[string]string{}
 	for _, name := range []string{"effective", "configured", "overridden", "nondefault", "global"} {
@@ -240,8 +241,8 @@ func licenseFacets(tier string) (map[string]bool, bool) {
 
 // applyLicense adds the license (tier, status, facets, whether it can write) to the environment and marks the Predict features unlicensed when the tier lacks the facet, even though their organization property reads on. It
 // returns the limits.
-func applyLicense(ctx context.Context, s *fwd.Session, detail map[string]any, block map[string]any) []string {
-	ts, _, err := s.Client.Licensing.TierAndStatus(ctx)
+func applyLicense(ctx context.Context, s session.Session, detail map[string]any, block map[string]any) []string {
+	ts, _, err := s.API().Licensing.TierAndStatus(ctx)
 	if err != nil || ts == nil {
 		reason := "unreadable"
 		if err != nil {

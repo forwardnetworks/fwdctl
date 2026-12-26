@@ -26,6 +26,7 @@
         "org_credential",
         "controller_setup",
         "mist_setup",
+        "meraki_setup",
         "custom_command_group",
         "discovery",
         "sase_setup"
@@ -42,6 +43,7 @@
         "tenable_source": "a Tenable Security Center vulnerability source (create, update, test, delete)",
         "controller_setup": "a controller-managed setup (SD-WAN, ACI): create, migrate classic devices into it, test it, change one controller or managed device in place, move its collector",
         "mist_setup": "a Juniper Mist cloud setup",
+        "meraki_setup": "a Meraki cloud-managed setup: create, update, test, discover, delete (public or private API collection)",
         "custom_command_group": "commands (or OIDs) a network adds to a device type's collection: create, update, disable, delete",
         "discovery": "device discovery: start or stop a scan (it probes the network), add what it found, schedule it",
         "sase_setup": "a Zscaler SASE setup (tenant, App Connectors, SCIM): create, update, delete (confirm = its name), or test (queues a collector test)",
@@ -51,26 +53,16 @@
     },
     "action": {
       "type": "string",
-      "enum": [
-        "create",
-        "update",
-        "delete",
-        "rotate",
-        "test",
-        "migrate",
-        "start",
-        "stop",
-        "add_discovered",
-        "schedule_create",
-        "schedule_delete",
-        "collect",
-        "include"
+      "minLength": 1,
+      "description": "what to do: create, update, delete, rotate, test, migrate, start, stop, add_discovered, schedule_create, schedule_delete, collect, include, discover. Which of these an object takes differs: each object refuses another with its own message naming the actions it takes.",
+      "examples": [
+        "create"
       ]
     },
     "name": {
       "type": "string",
       "minLength": 1,
-      "description": "credential delete: the credential id; proxy update: the proxy id; classic_device update or delete: the device name; schedule update or delete: the schedule id; cloud_account update, rotate, test or delete: the account name; controller_setup or mist_setup update or delete: the setup name; vulnerability_scanner update, delete, collect or include: the scanner name"
+      "description": "credential delete: the credential id; proxy update: the proxy id; classic_device update or delete: the device name; schedule update or delete: the schedule id; cloud_account update, rotate, test or delete: the account name; controller_setup, mist_setup or meraki_setup update or delete (meraki_setup also create, test, discover): the setup name; vulnerability_scanner update, delete, collect or include: the scanner name"
     },
     "definition": {
       "type": "object",
@@ -93,6 +85,25 @@
     "apply": {
       "type": "boolean",
       "default": false
+    },
+    "api_key_credential": {
+      "type": "string",
+      "minLength": 1,
+      "description": "meraki_setup create or update: the id of an existing API_KEY HTTP credential (the Meraki dashboard API key); object credential creates one"
+    },
+    "login_credential": {
+      "type": "string",
+      "minLength": 1,
+      "description": "meraki_setup create or update: the id of an existing LOGIN HTTP credential for the dashboard; accepted only while private_api_collection is on"
+    },
+    "private_api_collection": {
+      "type": "boolean",
+      "description": "meraki_setup create or update: collect through the private (dashboard) API as well as the public one (default true); false collects only Catalyst IOS-XE routers (26.1+) and switches (17.18+), and on update drops the LOGIN credential"
+    },
+    "region": {
+      "type": "string",
+      "minLength": 1,
+      "description": "meraki_setup create or update: where the Meraki dashboard is hosted (GLOBAL, CHINA, CANADA, INDIA, GOVERNMENT)"
     }
   }
 }

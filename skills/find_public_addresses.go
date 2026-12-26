@@ -8,8 +8,9 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/modelport"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // A view of inspect-edge (the retired skill of that name): it reports under inspect-edge.
@@ -277,7 +278,7 @@ func aggregateV4(addrs []netip.Addr) []netip.Prefix {
 	return out
 }
 
-func findPublicAddresses(ctx context.Context, s *fwd.Session, raw json.RawMessage) (result.Result, error) {
+func findPublicAddresses(ctx context.Context, s session.Session, raw json.RawMessage) (result.Result, error) {
 	var in findPublicAddressesInput
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return result.Result{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
@@ -306,12 +307,12 @@ func findPublicAddresses(ctx context.Context, s *fwd.Session, raw json.RawMessag
 	if err != nil {
 		return result.Result{}, err
 	}
-	cx := fwd.Context(in.NetworkID, snap)
-	if !fwd.IsReady(snap) {
+	cx := modelport.SnapshotContext(in.NetworkID, snap)
+	if !session.IsReady(snap) {
 		return result.NewUnknown(findPublicAddressesName, "No processed snapshot is available to answer from", cx, []string{"no processed snapshot; nothing was measured"},
 			result.Options{NextActions: []string{"investigate-collection-failure"}})
 	}
-	sid := fwd.SnapshotID(cx)
+	sid := modelport.SnapshotID(cx)
 	rows, _, trunc, err := s.RunNQEAll(ctx, in.NetworkID, sid, publicAddressQuery, maxModelRows)
 	if err != nil {
 		return result.Result{}, err
@@ -608,7 +609,7 @@ func findPublicAddresses(ctx context.Context, s *fwd.Session, raw json.RawMessag
 	finding := fmt.Sprintf("%d public IPv4 interface address(es) on %d device(s) (%d distinct addresses; snapshot %s): %s", total, len(devices), len(distinct), snap.ID, roleSummary(byRole))
 	return result.Build(findPublicAddressesName, result.OK, finding, result.Deterministic, cx, result.Options{Limits: limits, Omitted: omitted,
 		NextActions: next,
-		Evidence:    []result.Evidence{result.NewEvidence(result.EvNQE, "runNqeQuery", fwd.SnapshotIDPtr(snap), d, finding)}})
+		Evidence:    []result.Evidence{result.NewEvidence(result.EvNQE, "runNqeQuery", session.SnapshotIDPtr(snap), d, finding)}})
 }
 
 func roleSummary(by map[string]int) string {

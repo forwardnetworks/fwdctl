@@ -9,15 +9,15 @@ import (
 	"strings"
 	"time"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const (
 	defaultActivityWindow = 7 * 24 * time.Hour
-	activityPage          = forward.AuditLogMaxLimit
+	activityPage          = domain.AuditLogMaxLimit
 	activityMaxRecords    = 30000 // records read to summarise; the rows shown are a page of them
 )
 
@@ -42,7 +42,7 @@ func parseSince(s string, now time.Time) (time.Time, error) {
 
 // accessActivity is view activity: who called which Forward route, when, from where and with what result, from Forward's audit log. It records HTTP requests, not what they
 // changed, so it answers "who touched the device list and when", not "which devices".
-func accessActivity(ctx context.Context, s *fwd.Session, in inspectAccessInput, cx result.Context) (result.Result, error) {
+func accessActivity(ctx context.Context, s session.Session, in inspectAccessInput, cx result.Context) (result.Result, error) {
 	start, err := parseSince(in.Since, time.Now())
 	if err != nil {
 		return result.Result{}, err
@@ -77,7 +77,7 @@ func accessActivity(ctx context.Context, s *fwd.Session, in inspectAccessInput, 
 	// who: names are resolved both ways, so a user may be given by id, username or email and the rows show names
 	names := map[string]string{}
 	var limits []string
-	users, _, uerr := s.Client.Users.ListWithRoles(ctx)
+	users, _, uerr := s.API().Users.ListWithRoles(ctx)
 	if uerr != nil {
 		limits = append(limits, "users could not be listed, so records show user ids and --user must be an id: "+uerr.Error())
 	}
@@ -104,10 +104,10 @@ func accessActivity(ctx context.Context, s *fwd.Session, in inspectAccessInput, 
 			return result.NewUnknown(inspectAccessName, fmt.Sprintf("No user %q", in.User), cx, []string{fmt.Sprintf("%d users were read; none has that id, username or email", len(users))}, result.Options{})
 		}
 	}
-	var all []forward.AuditLogRecord
+	var all []domain.AuditLogRecord
 	var total int64
 	for len(all) < activityMaxRecords {
-		page, _, perr := s.Client.AuditLogs.List(ctx, forward.AuditLogListOptions{StartTime: start, EndTime: until, HTTPMethod: method, TargetURI: prefix, UserID: userID, Limit: activityPage, Offset: len(all)})
+		page, _, perr := s.API().AuditLogs.List(ctx, domain.AuditLogListOptions{StartTime: start, EndTime: until, HTTPMethod: method, TargetURI: prefix, UserID: userID, Limit: activityPage, Offset: len(all)})
 		if perr != nil {
 			return accessError(perr, cx, "read the audit log")
 		}

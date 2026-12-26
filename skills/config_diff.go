@@ -7,10 +7,11 @@ import (
 	"sort"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/modelport"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const configDiffName = "compare-device-config"
@@ -34,7 +35,7 @@ const (
 	maxDiffDevices   = 30
 )
 
-func compareDeviceConfig(ctx context.Context, s *fwd.Session, raw json.RawMessage) (result.Result, error) {
+func compareDeviceConfig(ctx context.Context, s session.Session, raw json.RawMessage) (result.Result, error) {
 	var in configDiffInput
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return result.Result{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
@@ -54,14 +55,14 @@ func compareDeviceConfig(ctx context.Context, s *fwd.Session, raw json.RawMessag
 	if err != nil {
 		return result.Result{}, err
 	}
-	cx := fwd.Context(in.NetworkID, after)
-	if !fwd.IsReady(before) || !fwd.IsReady(after) {
+	cx := modelport.SnapshotContext(in.NetworkID, after)
+	if !session.IsReady(before) || !session.IsReady(after) {
 		return result.NewUnknown(configDiffName, "Both snapshots must be processed to compare them", cx,
-			[]string{fmt.Sprintf("before snapshot is %s, after snapshot is %s; nothing was compared", fwd.StateOf(before), fwd.StateOf(after))},
+			[]string{fmt.Sprintf("before snapshot is %s, after snapshot is %s; nothing was compared", session.StateOf(before), session.StateOf(after))},
 			result.Options{NextActions: []string{"investigate-collection-failure"}})
 	}
 	var limits []string
-	if fwd.IsPredicted(before) || fwd.IsPredicted(after) {
+	if session.IsPredicted(before) || session.IsPredicted(after) {
 		limits = append(limits, "one snapshot is a prediction: the difference is between a collected state and a prediction")
 	}
 	changed, err := s.DiffFiles(ctx, in.BeforeSnapshotID, in.AfterSnapshotID, in.FileType)
@@ -71,7 +72,7 @@ func compareDeviceConfig(ctx context.Context, s *fwd.Session, raw json.RawMessag
 	if in.Device == "" {
 		return listChangedDevices(changed, in, cx, limits)
 	}
-	var dev *fwd.FileDiff
+	var dev *session.FileDiff
 	for i := range changed {
 		if changed[i].Device == in.Device {
 			dev = &changed[i]
@@ -82,7 +83,7 @@ func compareDeviceConfig(ctx context.Context, s *fwd.Session, raw json.RawMessag
 		var missing []string
 		for _, side := range []struct{ label, id string }{{"before", in.BeforeSnapshotID}, {"after", in.AfterSnapshotID}} {
 			files, ferr := s.DeviceFiles(ctx, in.NetworkID, in.Device, side.id)
-			if ferr == nil && len(files) == 0 || ferr != nil && fwd.Status(ferr) == 404 {
+			if ferr == nil && len(files) == 0 || ferr != nil && session.Status(ferr) == 404 {
 				missing = append(missing, side.label)
 			}
 		}
@@ -109,12 +110,12 @@ func compareDeviceConfig(ctx context.Context, s *fwd.Session, raw json.RawMessag
 		lim := append(limits, "Forward lists no changed file for this device; a device absent from a snapshot also appears this way (check with inspect-inventory)")
 		sizeNote := fileInventory(ctx, s, in).attach(noneDetail, &lim, "", nil)
 		return result.Build(configDiffName, result.OK, fmt.Sprintf("No %s file of %s changed between the snapshots", in.FileType, in.Device)+sizeNote, result.Deterministic, cx,
-			result.Options{Limits: lim, NextActions: []string{"inspect-inventory"}, Evidence: []result.Evidence{result.NewEvidence(result.EvConfig, "diffFiles", fwd.SnapshotIDPtr(after), noneDetail, "no changed files")}})
+			result.Options{Limits: lim, NextActions: []string{"inspect-inventory"}, Evidence: []result.Evidence{result.NewEvidence(result.EvConfig, "diffFiles", session.SnapshotIDPtr(after), noneDetail, "no changed files")}})
 	}
 	return diffOneDevice(ctx, s, in, *dev, cx, limits)
 }
 
-func listChangedDevices(changed []fwd.FileDiff, in configDiffInput, cx result.Context, limits []string) (result.Result, error) {
+func listChangedDevices(changed []session.FileDiff, in configDiffInput, cx result.Context, limits []string) (result.Result, error) {
 	if len(changed) == 0 {
 		return result.Build(configDiffName, result.OK, fmt.Sprintf("No %s files changed between the snapshots", in.FileType), result.Deterministic, cx,
 			result.Options{Limits: limits, NextActions: []string{"verify-change"}, Evidence: []result.Evidence{result.NewEvidence(result.EvConfig, "diffFiles",
@@ -140,8 +141,8 @@ func listChangedDevices(changed []fwd.FileDiff, in configDiffInput, cx result.Co
 				fmt.Sprintf("%d devices", len(changed)))}})
 }
 
-func diffOneDevice(ctx context.Context, s *fwd.Session, in configDiffInput, dev fwd.FileDiff, cx result.Context, limits []string) (result.Result, error) {
-	var pick forward.DiffFile
+func diffOneDevice(ctx context.Context, s session.Session, in configDiffInput, dev session.FileDiff, cx result.Context, limits []string) (result.Result, error) {
+	var pick domain.DiffFile
 	found := false
 	var offered []string
 	for _, f := range dev.Files {
@@ -178,16 +179,16 @@ func diffOneDevice(ctx context.Context, s *fwd.Session, in configDiffInput, dev 
 	if direct {
 		afterName, beforeName = in.File, in.File
 	} else if pick.NameA != "" {
-		if n, ok := (forward.DiffFile{Name: pick.NameA}).DeviceFileName(); ok {
+		if n, ok := (domain.DiffFile{Name: pick.NameA}).DeviceFileName(); ok {
 			beforeName = n
 		}
 	}
 	a, ta, err := s.DeviceFile(ctx, in.NetworkID, in.Device, beforeName, in.BeforeSnapshotID, maxFileDownload)
-	if err != nil && !fwd.NotFound(err) {
+	if err != nil && !session.NotFound(err) {
 		return result.Result{}, err
 	}
 	b, tb, err := s.DeviceFile(ctx, in.NetworkID, in.Device, afterName, in.AfterSnapshotID, maxFileDownload)
-	if err != nil && !fwd.NotFound(err) {
+	if err != nil && !session.NotFound(err) {
 		return result.Result{}, err
 	}
 	if len(a) == 0 && len(b) == 0 {
@@ -429,7 +430,7 @@ type fileInv struct {
 
 const maxInventoryRows = 30
 
-func fileInventory(ctx context.Context, s *fwd.Session, in configDiffInput) fileInv {
+func fileInventory(ctx context.Context, s session.Session, in configDiffInput) fileInv {
 	inv := fileInv{byName: map[string]map[string]any{}}
 	if in.Device == "" {
 		return inv

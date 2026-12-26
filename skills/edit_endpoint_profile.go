@@ -9,10 +9,11 @@ import (
 	"sort"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/forward-go-sdk/ports"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const editEndpointProfileName = "edit-endpoint-profile"
@@ -55,7 +56,7 @@ var (
 // editEndpointProfile creates an SNMP endpoint profile as a copy of another plus extra OIDs, points endpoints of one network at a profile, and
 // deletes a profile. A profile is an ORGANIZATION-wide object (every network sees it, Forward pushes it to the collectors), but it affects only
 // the endpoints assigned to it. It returns the exact inverse as the undo: reassign each endpoint to the profile it had, then delete the new one.
-func editEndpointProfile(ctx context.Context, s *fwd.Session, raw json.RawMessage) (result.Result, error) {
+func editEndpointProfile(ctx context.Context, s session.Session, raw json.RawMessage) (result.Result, error) {
 	var in editEndpointProfileInput
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return result.Result{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
@@ -98,13 +99,13 @@ func editEndpointProfile(ctx context.Context, s *fwd.Session, raw json.RawMessag
 	if err != nil {
 		return result.Result{}, err
 	}
-	byID := map[string]forward.EndpointProfile{}
+	byID := map[string]domain.EndpointProfile{}
 	names := map[string]bool{}
 	for _, p := range profiles {
 		byID[string(p.ID)] = p
 		names[strings.ToLower(p.Name)] = true
 	}
-	epByName := map[string]forward.Endpoint{}
+	epByName := map[string]domain.Endpoint{}
 	for _, e := range eps {
 		epByName[e.Name] = e
 	}
@@ -122,7 +123,7 @@ func editEndpointProfile(ctx context.Context, s *fwd.Session, raw json.RawMessag
 	}
 
 	// the new profile: a copy of an SNMP profile with the extra OIDs
-	var newDef *forward.EndpointProfile
+	var newDef *domain.EndpointProfile
 	if c := in.CreateProfile; c != nil {
 		src, ok := byID[c.CopyFrom]
 		if !ok {
@@ -136,7 +137,7 @@ func editEndpointProfile(ctx context.Context, s *fwd.Session, raw json.RawMessag
 		}
 		def := src
 		def.ID, def.Name, def.Raw = "", c.Name, nil
-		def.CustomOIDs = append([]forward.CustomOID{}, src.CustomOIDs...)
+		def.CustomOIDs = append([]domain.CustomOID{}, src.CustomOIDs...)
 		have := map[string]bool{}
 		for _, o := range def.CustomOIDs {
 			have[strings.ToLower(o.Name)] = true
@@ -146,7 +147,7 @@ func editEndpointProfile(ctx context.Context, s *fwd.Session, raw json.RawMessag
 				return refuse(fmt.Sprintf("the profile already has an OID named %s (names are unique ignoring case)", o.Name))
 			}
 			have[strings.ToLower(o.Name)] = true
-			def.CustomOIDs = append(def.CustomOIDs, forward.CustomOID{Name: o.Name, OID: o.OID})
+			def.CustomOIDs = append(def.CustomOIDs, domain.CustomOID{Name: o.Name, OID: o.OID})
 		}
 		newDef = &def
 	}
@@ -264,7 +265,7 @@ func editEndpointProfile(ctx context.Context, s *fwd.Session, raw json.RawMessag
 	}
 	if id := in.DeleteProfile; id != "" {
 		if err := s.DeleteEndpointProfile(ctx, id); err != nil {
-			if errors.Is(err, fwd.ErrProfileInUse) {
+			if errors.Is(err, ports.ErrEndpointProfileInUse) {
 				return result.Build(editEndpointProfileName, result.Failed, "Forward refused: "+err.Error()+" (an endpoint of another network in the organization still uses it); nothing was deleted",
 					result.Deterministic, cx, result.Options{Mode: result.ModeApplied, Changes: changes, Limits: limits, Evidence: evd(nil)})
 			}
@@ -277,7 +278,7 @@ func editEndpointProfile(ctx context.Context, s *fwd.Session, raw json.RawMessag
 	held := true
 	var why []string
 	if newID != "" {
-		got, _, gerr := s.Client.Endpoints.GetProfile(ctx, newID)
+		got, _, gerr := s.API().Endpoints.GetProfile(ctx, newID)
 		if gerr != nil || got == nil || len(got.CustomOIDs) != len(newDef.CustomOIDs) {
 			held = false
 			why = append(why, "the stored profile does not carry the requested OIDs")

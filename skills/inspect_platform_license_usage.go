@@ -7,9 +7,9 @@ import (
 	"strings"
 	"time"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const licenseUsageSeriesCap = 300
@@ -34,7 +34,7 @@ func parseUsageTime(label, v string) (time.Time, error) {
 // licenseUsageRows reads used against licensed for the three units a licence sells (classic devices, cloud credit hours, edge assets) and the tier.
 // With org_id it reads that organization by id (Forward support, SaaS only); without it, the caller's own organization, which also has the
 // per-licence CCH series over a window. Each read that fails is said in the limits and the rest still returns.
-func licenseUsageRows(ctx context.Context, s *fwd.Session, in inspectPlatformInput) ([]any, []string, error) {
+func licenseUsageRows(ctx context.Context, s session.Session, in inspectPlatformInput) ([]any, []string, error) {
 	start, err := parseUsageTime("start", in.Start)
 	if err != nil {
 		return nil, nil, err
@@ -47,7 +47,7 @@ func licenseUsageRows(ctx context.Context, s *fwd.Session, in inspectPlatformInp
 	limits := []string{classicDevicesNote,
 		"read from Forward's source through the SDK (Preview routes, not in the published spec); not run against every deployment",
 		"devices and edge assets have no per-licence split in Forward: their caps are summed over the active licences and their use is one series; only cloud credit hours (CCH) is attributed licence by licence"}
-	lic := s.Client.Licensing
+	lic := s.API().Licensing
 	fail := func(what string, e error) { limits = append(limits, fmt.Sprintf("%s could not be read: %v", what, e)) }
 
 	if in.OrgID != "" {
@@ -158,7 +158,7 @@ func licenseUsageRows(ctx context.Context, s *fwd.Session, in inspectPlatformInp
 }
 
 // cchPeriodRows turns the stored periods of an organization into one row per CCH licence with the CCH used in each period (by id, support login).
-func cchPeriodRows(lics []forward.CCHLicense, periods []forward.CCHPeriod, updatedAt string) []any {
+func cchPeriodRows(lics []domain.CCHLicense, periods []domain.CCHPeriod, updatedAt string) []any {
 	byLicense := map[string][]map[string]any{}
 	order := []string{}
 	for _, p := range periods {
@@ -170,7 +170,7 @@ func cchPeriodRows(lics []forward.CCHLicense, periods []forward.CCHPeriod, updat
 	}
 	var rows []any
 	seen := map[string]bool{}
-	add := func(l forward.CCHLicense) {
+	add := func(l domain.CCHLicense) {
 		id := string(l.ID)
 		seen[id] = true
 		var sum float64

@@ -9,10 +9,13 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
+	"github.com/forwardnetworks/forward-go-sdk/ports"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/model"
+	"github.com/forwardnetworks/fwdctl/modelport"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const vulnerabilitiesName = "inspect-vulnerabilities"
@@ -39,8 +42,8 @@ type vulnInput struct {
 	flow flowFacts
 }
 
-func (in vulnInput) keep(c fwd.CVE) bool {
-	if in.MinSeverity != "" && fwd.SeverityRank(c.Severity) < fwd.SeverityRank(in.MinSeverity) {
+func (in vulnInput) keep(c model.CVE) bool {
+	if in.MinSeverity != "" && model.SeverityRank(c.Severity) < model.SeverityRank(in.MinSeverity) {
 		return false
 	}
 	return !in.KnownExploitedOnly || c.KnownExploit
@@ -56,7 +59,7 @@ const (
 
 // cveDetail is one CVE as evidence. A list of them is the largest result any skill returns, so a listed CVE keeps only
 // the start of its description (enough to recognise it); a single CVE keeps more.
-func cveDetail(c fwd.CVE, descChars int) map[string]any {
+func cveDetail(c model.CVE, descChars int) map[string]any {
 	m := map[string]any{"cve": c.ID, "severity": c.Severity, "known_exploit": c.KnownExploit, "results": c.Results,
 		"exposed_devices": c.ExposedDevices(), "unsettled_devices": c.PotentialDevices()}
 	if c.TopScore != nil {
@@ -72,13 +75,13 @@ func cveDetail(c fwd.CVE, descChars int) map[string]any {
 	return m
 }
 
-func investigateVulnerabilities(ctx context.Context, s *fwd.Session, raw json.RawMessage) (result.Result, error) {
+func investigateVulnerabilities(ctx context.Context, s session.Session, raw json.RawMessage) (result.Result, error) {
 	var in vulnInput
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return result.Result{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
 	}
 	if in.CVEID != "" && in.Device != "" {
-		return result.NewError(vulnerabilitiesName, "give cve_id or device, not both", fwd.Context(in.NetworkID, nil)), nil
+		return result.NewError(vulnerabilitiesName, "give cve_id or device, not both", modelport.SnapshotContext(in.NetworkID, nil)), nil
 	}
 	te, wantTE, terr := parseThreatExposure(raw, in)
 	if terr != nil {
@@ -113,13 +116,13 @@ func investigateVulnerabilities(ctx context.Context, s *fwd.Session, raw json.Ra
 	if err != nil {
 		return result.Result{}, err
 	}
-	cx := fwd.Context(in.NetworkID, snap)
-	if !fwd.IsReady(snap) {
+	cx := modelport.SnapshotContext(in.NetworkID, snap)
+	if !session.IsReady(snap) {
 		return result.NewUnknown(vulnerabilitiesName, "No processed snapshot is available to analyse", cx,
 			[]string{"no processed snapshot; nothing was analysed"}, result.Options{NextActions: []string{"investigate-collection-failure"}})
 	}
-	snapID := fwd.SnapshotID(cx)
-	sid := fwd.SnapshotIDPtr(snap)
+	snapID := modelport.SnapshotID(cx)
+	sid := session.SnapshotIDPtr(snap)
 	if wantTE {
 		return threatExposure(ctx, s, in, te, cx, snapID)
 	}
@@ -139,7 +142,7 @@ func investigateVulnerabilities(ctx context.Context, s *fwd.Session, raw json.Ra
 	return vulnNetwork(ctx, s, in, cx, sid, snapID, limits)
 }
 
-func vulnNetwork(ctx context.Context, s *fwd.Session, in vulnInput, cx result.Context, sid *string, snapID string, limits []string) (result.Result, error) {
+func vulnNetwork(ctx context.Context, s session.Session, in vulnInput, cx result.Context, sid *string, snapID string, limits []string) (result.Result, error) {
 	all, index, err := s.NetworkVulnerabilities(ctx, in.NetworkID, snapID, in.InternetAddressable)
 	if code, ok := exposureUnavailable(err); ok {
 		in.flow = readFlowFacts(ctx, s)
@@ -152,7 +155,7 @@ func vulnNetwork(ctx context.Context, s *fwd.Session, in vulnInput, cx result.Co
 		limits = append(limits, "Forward returned no CVEs; that is either a clean network or a missing CVE index, and this skill cannot tell which")
 		return result.NewUnknown(vulnerabilitiesName, "No CVE analysis was returned, so exposure is undetermined", cx, limits, result.Options{})
 	}
-	var kept []fwd.CVE
+	var kept []model.CVE
 	for _, c := range all {
 		if in.keep(c) {
 			kept = append(kept, c)
@@ -214,7 +217,7 @@ func vulnNetwork(ctx context.Context, s *fwd.Session, in vulnInput, cx result.Co
 		result.Deterministic, cx, result.Options{Limits: limits, Omitted: omitted, Evidence: ev})
 }
 
-func vulnOneCVE(ctx context.Context, s *fwd.Session, in vulnInput, cx result.Context, sid *string, snapID string, limits []string) (result.Result, error) {
+func vulnOneCVE(ctx context.Context, s session.Session, in vulnInput, cx result.Context, sid *string, snapID string, limits []string) (result.Result, error) {
 	d, found, err := s.CVEDetail(ctx, in.NetworkID, in.CVEID, snapID)
 	if err != nil {
 		return result.Result{}, err
@@ -226,6 +229,20 @@ func vulnOneCVE(ctx context.Context, s *fwd.Session, in vulnInput, cx result.Con
 		return result.NewUnknown(vulnerabilitiesName, in.CVEID+" is not among the CVEs Forward found that may affect this network", cx,
 			append(limits, "Forward answers not-found both for a CVE that does not apply and for one absent from its CVE index; this skill cannot tell which"), result.Options{})
 	}
+	r, err := vulnFoundCVE(ctx, s, in, cx, sid, snapID, limits, d)
+	return named(r, err, "cve", "CVE", in.CVEID)
+}
+
+// named declares the object a result reached, for its UI link: kind, and its id under the route's placeholder. An error result names nothing.
+func named(r result.Result, err error, kind, placeholder, id string) (result.Result, error) {
+	if err == nil && r.Status != result.Error && id != "" {
+		r.Names = append(r.Names, model.UIRef{Kind: kind, IDs: map[string]string{placeholder: id}})
+	}
+	return r, err
+}
+
+// vulnFoundCVE is the cve_id view once Forward has the CVE for this network.
+func vulnFoundCVE(ctx context.Context, s session.Session, in vulnInput, cx result.Context, sid *string, snapID string, limits []string, d model.CVEDetail) (result.Result, error) {
 	exposed, unsettled := 0, 0
 	devs := d.Devices
 	nilRows, addressable := 0, 0
@@ -263,13 +280,13 @@ func vulnOneCVE(ctx context.Context, s *fwd.Session, in vulnInput, cx result.Con
 		devs = kept
 	}
 	for _, dv := range devs {
-		if fwd.Exposed(dv.Result) {
+		if model.Exposed(dv.Result) {
 			exposed++
-		} else if fwd.Potential(dv.Result) {
+		} else if model.Potential(dv.Result) {
 			unsettled++
 		}
 	}
-	sort.SliceStable(devs, func(i, j int) bool { return fwd.Exposed(devs[i].Result) && !fwd.Exposed(devs[j].Result) })
+	sort.SliceStable(devs, func(i, j int) bool { return model.Exposed(devs[i].Result) && !model.Exposed(devs[j].Result) })
 	shown, omitted := result.Cap(devs, in.Limit, "affected devices", "exposed devices come first")
 	if len(omitted) > 0 {
 		if in.InternetAddressable == nil && nilRows < len(d.Devices) {
@@ -363,13 +380,13 @@ func asInt(r map[string]json.RawMessage, k string) int {
 	return n
 }
 
-func vulnOneDevice(ctx context.Context, s *fwd.Session, in vulnInput, cx result.Context, sid *string, snapID string, limits []string) (result.Result, error) {
+func vulnOneDevice(ctx context.Context, s session.Session, in vulnInput, cx result.Context, sid *string, snapID string, limits []string) (result.Result, error) {
 	if in.InternetAddressable != nil {
 		limits = append(limits, "internet_addressable is not applied to the single-device view: it is read in the network view and per device in the cve_id view")
 	}
 	params := map[string]any{"deviceName": in.Device}
-	sum, err := s.RunNQE(ctx, in.NetworkID, fwd.NQERun{Query: deviceCVEsSummary, Parameters: params, SnapshotID: snapID, Limit: 1})
-	if errors.Is(err, fwd.ErrSnapshotNotReady) {
+	sum, err := s.RunNQE(ctx, in.NetworkID, model.NQERun{Query: deviceCVEsSummary, Parameters: params, SnapshotID: snapID, Limit: 1})
+	if errors.Is(err, model.ErrSnapshotNotReady) {
 		return result.NewUnknown(vulnerabilitiesName, "The snapshot became unavailable; nothing was analysed", cx, []string{err.Error()}, result.Options{})
 	}
 	if err != nil {
@@ -379,7 +396,12 @@ func vulnOneDevice(ctx context.Context, s *fwd.Session, in vulnInput, cx result.
 		return result.NewUnknown(vulnerabilitiesName, "No device named "+in.Device+" is in this snapshot", cx,
 			append(limits, "the device was not found in the snapshot; nothing was assessed"), result.Options{})
 	}
-	row := sum.Items[0]
+	r, err := vulnFoundDevice(ctx, s, in, cx, sid, snapID, limits, sum.Items[0], params)
+	return named(r, err, "device_vulnerabilities", "D", in.Device)
+}
+
+// vulnFoundDevice is the device view once the device is in the snapshot; row is its findings summary.
+func vulnFoundDevice(ctx context.Context, s session.Session, in vulnInput, cx result.Context, sid *string, snapID string, limits []string, row ports.NQERecord, params map[string]any) (result.Result, error) {
 	findings, vulnerable := asInt(row, "Findings"), asInt(row, "Vulnerable")
 	head := map[string]any{"device": in.Device, "vendor": asString(row, "Vendor"), "os": asString(row, "OS"), "findings": findings, "vulnerable": vulnerable}
 	if findings == 0 {
@@ -391,7 +413,7 @@ func vulnOneDevice(ctx context.Context, s *fwd.Session, in vulnInput, cx result.
 		return result.Build(vulnerabilitiesName, result.OK, fmt.Sprintf("%s is not vulnerable to any of the %d CVE(s) Forward assessed", in.Device, findings),
 			result.Deterministic, cx, result.Options{Limits: limits, Evidence: []result.Evidence{result.NewEvidence(result.EvNQE, "runNqeQuery", sid, head, "0 vulnerable")}})
 	}
-	det, err := s.RunNQE(ctx, in.NetworkID, fwd.NQERun{Query: deviceCVEsDetail, Parameters: params, SnapshotID: snapID, Limit: 1000})
+	det, err := s.RunNQE(ctx, in.NetworkID, model.NQERun{Query: deviceCVEsDetail, Parameters: params, SnapshotID: snapID, Limit: 1000})
 	if err != nil {
 		return result.Result{}, err
 	}
@@ -403,7 +425,7 @@ func vulnOneDevice(ctx context.Context, s *fwd.Session, in vulnInput, cx result.
 	for _, r := range det.Items {
 		x := row2{cve: asString(r, "CVE"), basis: asString(r, "Basis"), sev: asString(r, "Severity"), desc: asString(r, "Description")}
 		_ = json.Unmarshal(r["KnownExploit"], &x.kev)
-		if in.MinSeverity != "" && fwd.SeverityRank(x.sev) < fwd.SeverityRank(in.MinSeverity) {
+		if in.MinSeverity != "" && model.SeverityRank(x.sev) < model.SeverityRank(in.MinSeverity) {
 			continue
 		}
 		if in.KnownExploitedOnly && !x.kev {
@@ -419,7 +441,7 @@ func vulnOneDevice(ctx context.Context, s *fwd.Session, in vulnInput, cx result.
 			append(limits, "the filters excluded every vulnerable CVE; the device is not clean"), result.Options{Evidence: []result.Evidence{result.NewEvidence(result.EvNQE, "runNqeQuery", sid, head, "")}})
 	}
 	sort.SliceStable(rows, func(i, j int) bool {
-		if a, b := fwd.SeverityRank(rows[i].sev), fwd.SeverityRank(rows[j].sev); a != b {
+		if a, b := model.SeverityRank(rows[i].sev), model.SeverityRank(rows[j].sev); a != b {
 			return a > b
 		}
 		return rows[i].kev && !rows[j].kev
@@ -554,8 +576,8 @@ select {
 
 // cveSources reads the CVE's sources for the one-CVE view. known_exploit is Forward's flag (true when CISA's KEV catalog lists the CVE, or else when any vendor reports exploitation in its
 // advisory); this says which. It returns nil and a note when the read fails: the CVE answer stands without it.
-func cveSources(ctx context.Context, s *fwd.Session, in vulnInput, snapID string, flag bool) (map[string]any, string) {
-	out, err := s.RunNQE(ctx, in.NetworkID, fwd.NQERun{Query: cveSourcesQuery, Parameters: map[string]any{"cveId": in.CVEID}, SnapshotID: snapID, Limit: 200})
+func cveSources(ctx context.Context, s session.Session, in vulnInput, snapID string, flag bool) (map[string]any, string) {
+	out, err := s.RunNQE(ctx, in.NetworkID, model.NQERun{Query: cveSourcesQuery, Parameters: map[string]any{"cveId": in.CVEID}, SnapshotID: snapID, Limit: 200})
 	if err != nil {
 		return nil, "the CVE's sources (KEV, vendor advisories, scores) could not be read, so known_exploit is Forward's flag without its basis: " + err.Error()
 	}
@@ -636,14 +658,14 @@ func cveSources(ctx context.Context, s *fwd.Session, in vulnInput, snapID string
 const maxDetectionSourceChars = 6000
 
 // cveDetectionLogic reads the CVE's configuration detection source. It returns nil and a note when the property is off, the CVE is unknown, or the read fails: the CVE answer stands without it.
-func cveDetectionLogic(ctx context.Context, s *fwd.Session, cveID string) (map[string]any, string) {
+func cveDetectionLogic(ctx context.Context, s session.Session, cveID string) (map[string]any, string) {
 	dl, err := s.CVEDetectionLogic(ctx, cveID)
 	switch {
-	case errors.Is(err, forward.ErrFeatureGated):
+	case errors.Is(err, domain.ErrFeatureGated):
 		return nil, "detection_logic: the organization property CVE_DETECTION_LOGIC_EXPOSED is off, so Forward does not give the detection source (an on-premises administrator or Forward support turns it on; inspect-environment shows it)"
-	case errors.Is(err, forward.ErrEndpointNotServed):
+	case errors.Is(err, domain.ErrEndpointNotServed):
 		return nil, "detection_logic: this Forward does not serve the detection-logic route (an older build), so no detection source can be read"
-	case err != nil && forward.IsStatus(err, 404):
+	case err != nil && ports.IsStatus(err, 404):
 		return nil, "detection_logic: " + cveID + " is not in Forward's CVE index, so it has no detection source"
 	case err != nil:
 		return nil, "detection_logic: the detection source could not be read: " + err.Error()

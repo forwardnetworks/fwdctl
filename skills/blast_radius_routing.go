@@ -10,10 +10,10 @@ import (
 	"strconv"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // routingDelta is the routing area of verify-change view impact: what Forward's difference areas do not count. It runs the same NQE on both snapshots and compares the BGP neighbor sessions (device, VRF, peer: state) and the
@@ -43,7 +43,7 @@ const (
 	maxPrefixesShown = 50
 )
 
-func routingDelta(ctx context.Context, s *fwd.Session, networkID, beforeID, afterID, device string, edited map[string]bool) (evidence []result.Evidence, limits []string, changed bool) {
+func routingDelta(ctx context.Context, s session.Session, networkID, beforeID, afterID, device string, edited map[string]bool) (evidence []result.Evidence, limits []string, changed bool) {
 	run := func(snap, q string) ([]map[string]any, error) {
 		rows, _, trunc, err := s.RunNQEAll(ctx, networkID, snap, q, maxRoutingRows)
 		if err == nil && trunc {
@@ -192,7 +192,7 @@ func routingDelta(ctx context.Context, s *fwd.Session, networkID, beforeID, afte
 }
 
 // devicePrefixMap reads one device's IPv4 forwarding entries on a snapshot: "vrf\x00prefix" to its sorted next hops (address%egress interface), joined.
-func devicePrefixMap(ctx context.Context, s *fwd.Session, networkID, snap, device string) (map[string]string, error) {
+func devicePrefixMap(ctx context.Context, s session.Session, networkID, snap, device string) (map[string]string, error) {
 	q := `foreach device in network.devices
 where device.name == ` + strconv.Quote(device) + `
 foreach instance in device.networkInstances
@@ -288,7 +288,7 @@ func allHaveIfaces(v string) bool {
 }
 
 // devicePrefixChanges lists one device's IPv4 prefixes whose next hops differ between the snapshots (added, removed, next hops changed), per VRF.
-func devicePrefixChanges(ctx context.Context, s *fwd.Session, networkID, beforeID, afterID, device string) ([]map[string]any, error) {
+func devicePrefixChanges(ctx context.Context, s session.Session, networkID, beforeID, afterID, device string) ([]map[string]any, error) {
 	b, err := devicePrefixMap(ctx, s, networkID, beforeID, device)
 	if err != nil {
 		return nil, err
@@ -325,16 +325,16 @@ func devicePrefixChanges(ctx context.Context, s *fwd.Session, networkID, beforeI
 // stagedAdvertisementEffect checks each BGP advertisement a change set stages against the forwarding entry it should move: for a withdraw or an inject on a device it reads that device's entry for the prefix on the base and on the predicted
 // snapshot. "forwarding_changed" false on a staged withdraw or inject is the case worth seeing: it was recorded, and the forwarding entry did not move. It says nothing about why, and a backup path that is never best (or a prefix the inbound policy
 // does not permit) also leaves the entry as it was.
-func stagedAdvertisementEffect(ctx context.Context, s *fwd.Session, networkID, changeSetID, beforeID, afterID string) (map[string]any, []string) {
+func stagedAdvertisementEffect(ctx context.Context, s session.Session, networkID, changeSetID, beforeID, afterID string) (map[string]any, []string) {
 	content := s.ChangeContent(ctx, networkID, changeSetID)
 	changes := content.Committed
 	source := "committed version"
-	if len(forward.EditedDevices(changes)) == 0 {
+	if len(domain.EditedDevices(changes)) == 0 {
 		changes, source = content.Draft, "uncommitted draft"
 	}
 	var rows []map[string]any
 	var limits []string
-	for _, dev := range forward.EditedDevices(changes) {
+	for _, dev := range domain.EditedDevices(changes) {
 		c := changes[dev]
 		if len(c.AddedAdvertisements) == 0 && len(c.RemovedAdvertisements) == 0 {
 			continue

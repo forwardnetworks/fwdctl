@@ -8,9 +8,10 @@ import (
 	"strconv"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
+	"github.com/forwardnetworks/forward-go-sdk/ports"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const inspectJobsName = "inspect-jobs"
@@ -37,14 +38,14 @@ type inspectJobsInput struct {
 // batches and similar) -- the same admin surface Forward's GUI (System Overview > Jobs) and Forward support use to
 // see what is running or finished, and to find the one job to cancel instead of restarting a worker. Requires
 // ADMINISTER_SYSTEM, which an organization administrator already has.
-func inspectJobs(ctx context.Context, s *fwd.Session, raw json.RawMessage) (result.Result, error) {
+func inspectJobs(ctx context.Context, s session.Session, raw json.RawMessage) (result.Result, error) {
 	var in inspectJobsInput
 	if len(raw) > 0 {
 		if err := json.Unmarshal(raw, &in); err != nil {
 			return result.Result{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
 		}
 	}
-	cx := result.Context{Scope: "account", State: "current"}
+	cx := result.Context{Scope: "account", State: "current", NetworkID: strings.TrimSpace(in.NetworkID)}
 	if strings.TrimSpace(in.NetworkID) != "" {
 		if _, err := strconv.ParseInt(strings.TrimSpace(in.NetworkID), 10, 64); err != nil {
 			return result.Result{}, fmt.Errorf("%w: network_id %q is not a number", ErrInvalidInput, in.NetworkID)
@@ -62,18 +63,16 @@ func inspectJobs(ctx context.Context, s *fwd.Session, raw json.RawMessage) (resu
 
 	switch state {
 	case "active":
-		jobs, _, err := s.Client.Jobs.ListActive(ctx)
+		jobs, _, err := s.API().Jobs.ListActive(ctx)
 		if err != nil {
-			return result.NewUnknown(inspectJobsName, "Active jobs could not be read", cx,
-				[]string{"GET /api/jobs/active failed: " + err.Error()}, result.Options{})
+			return jobsReadFailed("Active jobs could not be read", "GET /api/jobs/active", cx, err)
 		}
 		rows, stuck := activeJobRows(jobs, in.NetworkID, in.Match, thresholdSeconds)
 		return buildJobsResult(inspectJobsName, cx, "active", rows, stuck, len(jobs), in.Limit, in.Offset, thresholdSeconds)
 	case "completed":
-		jobs, _, err := s.Client.Jobs.ListCompleted(ctx)
+		jobs, _, err := s.API().Jobs.ListCompleted(ctx)
 		if err != nil {
-			return result.NewUnknown(inspectJobsName, "Completed jobs could not be read", cx,
-				[]string{"GET /api/jobs/completed failed: " + err.Error()}, result.Options{})
+			return jobsReadFailed("Completed jobs could not be read", "GET /api/jobs/completed", cx, err)
 		}
 		rows := completedJobRows(jobs, in.NetworkID, in.Match)
 		return buildJobsResult(inspectJobsName, cx, "completed", rows, 0, len(jobs), in.Limit, in.Offset, 0)
@@ -84,7 +83,7 @@ func inspectJobs(ctx context.Context, s *fwd.Session, raw json.RawMessage) (resu
 	}
 }
 
-func activeJobRows(jobs []forward.ActiveJobInfo, networkID, match string, thresholdSeconds int) ([]map[string]any, int) {
+func activeJobRows(jobs []domain.ActiveJobInfo, networkID, match string, thresholdSeconds int) ([]map[string]any, int) {
 	var rows []map[string]any
 	stuck := 0
 	m := strings.ToLower(strings.TrimSpace(match))
@@ -96,7 +95,7 @@ func activeJobRows(jobs []forward.ActiveJobInfo, networkID, match string, thresh
 		if m != "" && !strings.Contains(strings.ToLower(j.JobType), m) && !strings.Contains(strings.ToLower(j.OrgName), m) {
 			continue
 		}
-		likelyStuck := j.LongestRunningTimeSeconds >= thresholdSeconds || (j.Running == 0 && j.DurationSeconds >= thresholdSeconds)
+		likelyStuck := jobStuck(j, thresholdSeconds)
 		if likelyStuck {
 			stuck++
 		}
@@ -118,7 +117,7 @@ func activeJobRows(jobs []forward.ActiveJobInfo, networkID, match string, thresh
 	return rows, stuck
 }
 
-func completedJobRows(jobs []forward.CompletedJobInfo, networkID, match string) []map[string]any {
+func completedJobRows(jobs []domain.CompletedJobInfo, networkID, match string) []map[string]any {
 	var rows []map[string]any
 	m := strings.ToLower(strings.TrimSpace(match))
 	wantNetwork, filterNetwork := parseNetworkID(networkID)
@@ -159,7 +158,7 @@ func buildJobsResult(skill string, cx result.Context, state string, rows []map[s
 	}
 	var limits []string
 	if state == "active" {
-		limits = append(limits, "likely_stuck is a heuristic (longest_running_time_seconds past the threshold); it is not Forward's own judgement -- a job can legitimately run long")
+		limits = append(limits, "likely_stuck is a heuristic (longest_running_time_seconds past the threshold; duration_seconds for a job that is queued, or running with no running time reported); it is not Forward's own judgement -- a job can legitimately run long")
 	}
 	next := []string{"inspect-environment"}
 	if state == "active" && stuck > 0 {
@@ -183,4 +182,35 @@ func parseNetworkID(s string) (id int64, filter bool) {
 		return 0, false
 	}
 	return n, true
+}
+
+// jobsReadFailed is the unknown result of a jobs list Forward would not give. The jobs lists need a system administrator
+// (SystemOperation.ADMINISTER_SYSTEM), so a 403 says so and points at what a network user can read instead.
+func jobsReadFailed(finding, call string, cx result.Context, err error) (result.Result, error) {
+	limits := []string{call + " failed: " + err.Error()}
+	var next []string
+	if ports.IsStatus(err, 403) {
+		limits = append(limits, "Forward's jobs lists need a system administrator (SystemOperation.ADMINISTER_SYSTEM); this login is not one, so no job, queue or worker is visible. For how far a snapshot's processing or advanced reachability has got, read inspect-snapshots with snapshot_id: it shows each stage's state, start time, elapsed minutes and last report")
+		next = []string{"inspect-snapshots"}
+	}
+	return result.NewUnknown(inspectJobsName, finding, cx, limits, result.Options{NextActions: next})
+}
+
+// jobRunSeconds is how long an active job has been running: Forward's longest_running_time_seconds, or its duration when the job is running
+// and Forward reports no running time (an advanced reachability job reads running 1 and longest_running_time_seconds 0 on 26.12).
+func jobRunSeconds(j domain.ActiveJobInfo) int {
+	if j.Running > 0 && j.LongestRunningTimeSeconds == 0 {
+		return j.DurationSeconds
+	}
+	return j.LongestRunningTimeSeconds
+}
+
+// jobStuck says an active job is past the threshold: running that long, or queued that long with no worker ever dispatched to it.
+func jobStuck(j domain.ActiveJobInfo, thresholdSeconds int) bool {
+	return jobRunSeconds(j) >= thresholdSeconds || (j.Running == 0 && j.DurationSeconds >= thresholdSeconds)
+}
+
+// isAdvancedReachabilityJob is an advanced reachability computation, whose cancel leaves the snapshot's state CANCELED, a final state.
+func isAdvancedReachabilityJob(j domain.ActiveJobInfo) bool {
+	return strings.Contains(strings.ToLower(j.JobType), "reachability") && strings.Contains(strings.ToLower(j.JobType), "advanced")
 }

@@ -7,8 +7,9 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/modelport"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const maxPrefixLookups = 20
@@ -16,7 +17,7 @@ const maxPrefixLookups = 20
 // inventoryPrefixRoutes answers "which devices hold a route for this prefix, a route inside it, or a route that covers it", network-wide, from the IPv4 unicast forwarding tables of every VRF of every device
 // (kind routes with ips). A route is exact when its prefix is the asked prefix, more_specific when it lies inside it, covering when it contains it (a default route is not counted as covering). The forwarding table is
 // what a device installed, so this says who carries a route, not who advertises it; the BGP advertised-routes data is not read here.
-func inventoryPrefixRoutes(ctx context.Context, s *fwd.Session, in inventoryInput, cx result.Context, limits []string) (result.Result, error) {
+func inventoryPrefixRoutes(ctx context.Context, s session.Session, in inventoryInput, cx result.Context, limits []string) (result.Result, error) {
 	var asked []netip.Prefix
 	seen := map[netip.Prefix]bool{}
 	for _, raw := range in.IPs {
@@ -53,7 +54,7 @@ where length(entry.prefix) > 0
 foreach p in [` + strings.Join(lits, ", ") + `]
 where entry.prefix in p || p in entry.prefix
 select {asked: p, device: d.name, vrf: instance.name, prefix: entry.prefix, length: length(entry.prefix), nextHops: foreach hop in entry.nextHops select {ip: hop.ipAddress, protocol: hop.originProtocol}}`
-	rows, _, trunc, err := s.RunNQEAll(ctx, in.NetworkID, fwd.SnapshotID(cx), q, maxModelRows)
+	rows, _, trunc, err := s.RunNQEAll(ctx, in.NetworkID, modelport.SnapshotID(cx), q, maxModelRows)
 	if err != nil {
 		return result.Result{}, err
 	}

@@ -10,21 +10,18 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/forwardnetworks/fwdctl/cliport"
 	"github.com/forwardnetworks/fwdctl/nqelint"
-	"github.com/forwardnetworks/fwdctl/nqeschema"
+	"github.com/forwardnetworks/fwdctl/nqeport"
 )
+
+// nqeFiles is where the checker reads imported modules and project files from. main.go, the composition root, sets it.
+var nqeFiles nqeport.Files
 
 // nqeCmd is the offline NQE checker: no Forward connection, no snapshot, milliseconds. It reads a query from FILE (or - for stdin)
 // and reports syntax errors with line and column, deprecated constructs with the replacement, and field and enum names the data
 // model does not have (with the closest real name). It does not type-check: validate-nqe-query asks Forward for that.
 func nqeTool(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	if len(args) > 0 && args[0] == "lsp" {
-		if err := nqelint.ServeLSP(stdin, stdout); err != nil {
-			fmt.Fprintf(stderr, "error: %v\n", err)
-			return 1
-		}
-		return 0
-	}
 	if len(args) > 0 && args[0] == "fmt" {
 		return nqeFormat(args[1:], stdin, stdout, stderr)
 	}
@@ -59,7 +56,7 @@ func nqeTool(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return usage
 	}
 	if mods == nil && len(args) == 2 && args[1] != "-" { // imports are read from the files next to the query
-		mods = nqelint.Dir(filepath.Dir(args[1]))
+		mods = nqelint.Dir(nqeFiles, filepath.Dir(args[1]))
 	} else if mods == nil {
 		mods = nqelint.Modules
 	}
@@ -84,7 +81,7 @@ func nqeTool(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	out := struct {
 		Valid       bool                 `json:"valid"`
 		Diagnostics []nqelint.Diagnostic `json:"diagnostics"`
-		SchemaHints []nqeschema.Finding  `json:"schema_hints,omitempty"`
+		SchemaHints []cliport.Finding    `json:"schema_hints,omitempty"`
 		Schema      map[string]any       `json:"schema,omitempty"`
 		Features    []string             `json:"features,omitempty"`
 		Note        string               `json:"note"`
@@ -94,10 +91,10 @@ func nqeTool(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	out.Schema = lintSchema
 	if lintSchema == nil { // offline: the schema is the one embedded in this release
-		out.Features = nqeschema.EnabledFeatures()
+		out.Features = cliport.EnabledFeatures()
 		out.Note += "; checked against the schema embedded in this fwdctl release, so a target organization on a newer Forward build may have fields this lacks (and lack fields it has): use --org to check against the organization's live schema"
 	}
-	if m, err := nqeschema.Load(); err == nil {
+	if m, err := cliport.LoadModel(); err == nil {
 		out.SchemaHints = m.Check(string(src))
 	}
 	enc := json.NewEncoder(stdout)
@@ -222,7 +219,7 @@ func modulesFlag(args []string) (nqelint.ModuleSource, []string) {
 	for i := 0; i+1 < len(args); i++ {
 		if args[i] == "--modules" {
 			rest := append(append([]string{}, args[:i]...), args[i+2:]...)
-			return nqelint.Dir(args[i+1]), rest
+			return nqelint.Dir(nqeFiles, args[i+1]), rest
 		}
 	}
 	return nil, args
@@ -232,7 +229,7 @@ func fileMods(file string) nqelint.ModuleSource {
 	if file == "-" {
 		return nqelint.Modules
 	}
-	return nqelint.Dir(filepath.Dir(file))
+	return nqelint.Dir(nqeFiles, filepath.Dir(file))
 }
 
 // stringFlag takes --name VALUE out of the arguments.

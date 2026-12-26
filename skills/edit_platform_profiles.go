@@ -6,20 +6,21 @@ import (
 	"fmt"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/model"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // planEndpointProfile creates, updates and deletes endpoint profiles: CLI (the commands Forward runs on the endpoints that use one), SNMP (detector OID and patterns, name detector, custom OIDs) and HTTP
 // (GET paths, Basic auth or none). A profile is organization-wide: every network sees it. edit-endpoint-profile copies an SNMP profile and assigns endpoints in one step; assigning endpoints to a profile
 // is edit-source object endpoint.
-func planEndpointProfile(ctx context.Context, s *fwd.Session, in editPlatformInput) (*networkPlan, error) {
+func planEndpointProfile(ctx context.Context, s session.Session, in editPlatformInput) (*networkPlan, error) {
 	profiles, err := s.EndpointProfiles(ctx)
 	if err != nil {
 		return nil, err
 	}
-	find := func(key string) *forward.EndpointProfile {
+	find := func(key string) *domain.EndpointProfile {
 		for i := range profiles {
 			if string(profiles[i].ID) == key || strings.EqualFold(profiles[i].Name, key) {
 				return &profiles[i]
@@ -67,11 +68,11 @@ func planEndpointProfile(ctx context.Context, s *fwd.Session, in editPlatformInp
 			return nil, fmt.Errorf("%w: an endpoint profile named %q already exists (names are unique ignoring case)", ErrInvalidInput, name)
 		}
 		cmds := append([]string{}, def.CustomCommands...)
-		req := forward.EndpointProfileRequest{Name: name, Type: "CLI", CommandSets: sets, CustomCommands: cmds}
+		req := domain.EndpointProfileRequest{Name: name, Type: "CLI", CommandSets: sets, CustomCommands: cmds}
 		limits := []string{"a profile is ORGANIZATION-wide: every network sees it; only the endpoints assigned to it (edit-source object endpoint) use it",
 			"a profile is collected only if all of its commands are in the organization's approved CLI command list, which is replaced only by a Forward-signed file"}
 		if len(cmds) > 0 {
-			if a, _, aerr := s.Client.Endpoints.AssessCLICommands(ctx, cmds); aerr != nil {
+			if a, _, aerr := s.API().Endpoints.AssessCLICommands(ctx, cmds); aerr != nil {
 				limits = append(limits, "whether the custom commands are approved could not be read: "+aerr.Error())
 			} else if len(a.Unapproved) > 0 {
 				limits = append(limits, fmt.Sprintf("not approved by the organization, so endpoints with this profile will not be collected: %s", strings.Join(a.Unapproved, "; ")))
@@ -81,7 +82,7 @@ func planEndpointProfile(ctx context.Context, s *fwd.Session, in editPlatformInp
 		return &networkPlan{target: "create CLI endpoint profile " + name, action: "create_endpoint_profile", after: req, reversible: true,
 			undo: "delete the profile (action delete, name its id, confirm its id) after reassigning its endpoints", limits: limits,
 			do: func(ctx context.Context) error {
-				p, _, err := s.Client.Endpoints.CreateProfile(ctx, req)
+				p, _, err := s.API().Endpoints.CreateProfile(ctx, req)
 				if p != nil {
 					id = string(p.ID)
 				}
@@ -115,7 +116,7 @@ func planEndpointProfile(ctx context.Context, s *fwd.Session, in editPlatformInp
 		if def.CommandSets == nil && def.CustomCommands == nil {
 			return nil, fmt.Errorf("%w: update needs command_sets or custom_commands", ErrInvalidInput)
 		}
-		patch := forward.EndpointProfilePatch{}
+		patch := domain.EndpointProfilePatch{}
 		if def.CommandSets != nil {
 			sets := make([]string, 0, len(def.CommandSets))
 			for _, c := range def.CommandSets {
@@ -133,18 +134,18 @@ func planEndpointProfile(ctx context.Context, s *fwd.Session, in editPlatformInp
 		limits := []string{"the change applies to every endpoint that uses this profile, in every network of the organization, from its next collection",
 			"a profile is collected only if all of its commands are in the organization's approved CLI command list"}
 		if len(patch.CustomCommands) > 0 {
-			if a, _, aerr := s.Client.Endpoints.AssessCLICommands(ctx, patch.CustomCommands); aerr != nil {
+			if a, _, aerr := s.API().Endpoints.AssessCLICommands(ctx, patch.CustomCommands); aerr != nil {
 				limits = append(limits, "whether the custom commands are approved could not be read: "+aerr.Error())
 			} else if len(a.Unapproved) > 0 {
 				limits = append(limits, fmt.Sprintf("not approved by the organization, so endpoints with this profile will not be collected: %s", strings.Join(a.Unapproved, "; ")))
 			}
 		}
-		before, _ := fwd.Generic(*p)
+		before, _ := model.Generic(*p)
 		id := string(p.ID)
 		return &networkPlan{target: "update CLI endpoint profile " + id, action: "update_endpoint_profile", before: before, after: map[string]any{"command_sets": patch.CommandSets, "custom_commands": patch.CustomCommands}, reversible: true,
 			undo: "update the profile again with the before command_sets and custom_commands", limits: limits,
 			do: func(ctx context.Context) error {
-				_, _, err := s.Client.Endpoints.UpdateProfile(ctx, id, patch)
+				_, _, err := s.API().Endpoints.UpdateProfile(ctx, id, patch)
 				return err
 			},
 			verify: func(ctx context.Context) (bool, any, error) {
@@ -162,11 +163,11 @@ func planEndpointProfile(ctx context.Context, s *fwd.Session, in editPlatformInp
 		if p == nil {
 			return nil, fmt.Errorf("%w: no endpoint profile %q (inspect-collection view config lists them)", ErrInvalidInput, in.Name)
 		}
-		before, _ := fwd.Generic(*p)
+		before, _ := model.Generic(*p)
 		id := string(p.ID)
 		return &networkPlan{target: "delete endpoint profile " + id, action: "delete_endpoint_profile", before: before, reversible: false, confirm: id,
 			limits: []string{"Forward refuses while any endpoint of the organization uses the profile; reassign them first. Its stored connectivity test results go with it"},
-			do:     func(ctx context.Context) error { _, err := s.Client.Endpoints.DeleteProfile(ctx, id); return err },
+			do:     func(ctx context.Context) error { _, err := s.API().Endpoints.DeleteProfile(ctx, id); return err },
 			verify: func(ctx context.Context) (bool, any, error) {
 				now, err := s.EndpointProfiles(ctx)
 				for _, x := range now {
@@ -194,26 +195,26 @@ func equalStrings(a, b []string) bool {
 
 // richProfileDef is the definition of an SNMP or HTTP profile (snake_case keys). On update the given fields replace the profile's current ones.
 type richProfileDef struct {
-	Name                 *string                `json:"name"`
-	Type                 string                 `json:"type"`
-	DetectorPatterns     []string               `json:"detector_patterns"`
-	NameDetectorPatterns []string               `json:"name_detector_patterns"`
-	ResponseTimeoutSec   *int                   `json:"response_timeout_sec"`
-	DetectorOID          *string                `json:"detector_oid"`
-	NameDetectorOID      *string                `json:"name_detector_oid"`
-	OIDSets              []string               `json:"oid_sets"`
-	CustomOIDs           []forward.CustomOID    `json:"custom_oids"`
-	HTTPS                *bool                  `json:"https"`
-	AuthType             *string                `json:"auth_type"`
-	Headers              map[string]string      `json:"headers"`
-	DetectorURI          *string                `json:"detector_uri"`
-	Endpoints            []forward.HTTPEndpoint `json:"endpoints"`
+	Name                 *string               `json:"name"`
+	Type                 string                `json:"type"`
+	DetectorPatterns     []string              `json:"detector_patterns"`
+	NameDetectorPatterns []string              `json:"name_detector_patterns"`
+	ResponseTimeoutSec   *int                  `json:"response_timeout_sec"`
+	DetectorOID          *string               `json:"detector_oid"`
+	NameDetectorOID      *string               `json:"name_detector_oid"`
+	OIDSets              []string              `json:"oid_sets"`
+	CustomOIDs           []domain.CustomOID    `json:"custom_oids"`
+	HTTPS                *bool                 `json:"https"`
+	AuthType             *string               `json:"auth_type"`
+	Headers              map[string]string     `json:"headers"`
+	DetectorURI          *string               `json:"detector_uri"`
+	Endpoints            []domain.HTTPEndpoint `json:"endpoints"`
 }
 
 const richProfileFields = "name, type (SNMP or HTTP); SNMP: detector_oid, detector_patterns, name_detector_oid, name_detector_patterns, oid_sets, custom_oids [{name, oid}], response_timeout_sec; HTTP: https, auth_type (NONE or BASIC_AUTH), headers, detector_uri, detector_patterns, endpoints [{name, path}]"
 
 // planRichEndpointProfile handles create for type SNMP or HTTP and update of an SNMP or HTTP profile. handled is false for CLI and delete, which planEndpointProfile keeps.
-func planRichEndpointProfile(ctx context.Context, s *fwd.Session, in editPlatformInput, profiles []forward.EndpointProfile, find func(string) *forward.EndpointProfile) (plan *networkPlan, handled bool, err error) {
+func planRichEndpointProfile(ctx context.Context, s session.Session, in editPlatformInput, profiles []domain.EndpointProfile, find func(string) *domain.EndpointProfile) (plan *networkPlan, handled bool, err error) {
 	orgLimits := []string{"a profile is ORGANIZATION-wide: every network sees it; only the endpoints assigned to it (edit-source object endpoint) use it",
 		"the profile is saved, not tried: whether it detects and collects a real endpoint is only known after a connectivity test of an endpoint that uses it (inspect-collection view connectivity)"}
 	switch in.Action {
@@ -239,7 +240,7 @@ func planRichEndpointProfile(ctx context.Context, s *fwd.Session, in editPlatfor
 		if find(name) != nil {
 			return nil, true, fmt.Errorf("%w: an endpoint profile named %q already exists (names are unique ignoring case)", ErrInvalidInput, name)
 		}
-		p := forward.EndpointProfile{Name: name, Type: typ, DetectorPatterns: def.DetectorPatterns, NameDetectorPatterns: def.NameDetectorPatterns, ResponseTimeoutSec: def.ResponseTimeoutSec}
+		p := domain.EndpointProfile{Name: name, Type: typ, DetectorPatterns: def.DetectorPatterns, NameDetectorPatterns: def.NameDetectorPatterns, ResponseTimeoutSec: def.ResponseTimeoutSec}
 		if typ == "SNMP" {
 			if def.DetectorOID == nil || strings.TrimSpace(*def.DetectorOID) == "" || len(def.DetectorPatterns) == 0 {
 				return nil, true, fmt.Errorf("%w: an SNMP profile needs detector_oid and detector_patterns (the OID Forward reads to recognise the device, and the patterns its value must match)", ErrInvalidInput)
@@ -269,7 +270,7 @@ func planRichEndpointProfile(ctx context.Context, s *fwd.Session, in editPlatfor
 		return &networkPlan{target: "create " + typ + " endpoint profile " + name, action: "create_endpoint_profile", after: p, reversible: true,
 			undo: "delete the profile (action delete, name its id, confirm its id) after reassigning its endpoints", limits: limits,
 			do: func(ctx context.Context) error {
-				_, _, err := s.Client.Endpoints.CreateProfileDefinition(ctx, p)
+				_, _, err := s.API().Endpoints.CreateProfileDefinition(ctx, p)
 				return err
 			},
 			verify: func(ctx context.Context) (bool, any, error) {
@@ -290,7 +291,7 @@ func planRichEndpointProfile(ctx context.Context, s *fwd.Session, in editPlatfor
 		if err := decodeDefinition(in.Definition, &def, "the fields of its type, each replacing the profile's current value: "+richProfileFields); err != nil {
 			return nil, true, err
 		}
-		patch := forward.EndpointProfilePatch{Name: def.Name, DetectorPatterns: def.DetectorPatterns, NameDetectorPatterns: def.NameDetectorPatterns, ResponseTimeoutSec: def.ResponseTimeoutSec}
+		patch := domain.EndpointProfilePatch{Name: def.Name, DetectorPatterns: def.DetectorPatterns, NameDetectorPatterns: def.NameDetectorPatterns, ResponseTimeoutSec: def.ResponseTimeoutSec}
 		if p.Type == "SNMP" {
 			if def.HTTPS != nil || def.AuthType != nil || def.Headers != nil || def.DetectorURI != nil || def.Endpoints != nil {
 				return nil, true, fmt.Errorf("%w: %s is an SNMP profile; give detector_oid, name_detector_oid, oid_sets, custom_oids, detector_patterns, name_detector_patterns or response_timeout_sec", ErrInvalidInput, p.ID)
@@ -313,20 +314,20 @@ func planRichEndpointProfile(ctx context.Context, s *fwd.Session, in editPlatfor
 		if len(given) == 0 {
 			return nil, true, fmt.Errorf("%w: update needs at least one field to change", ErrInvalidInput)
 		}
-		before, _ := fwd.Generic(*p)
+		before, _ := model.Generic(*p)
 		id := string(p.ID)
 		limits := append([]string{"the change applies to every endpoint that uses this profile, in every network of the organization, from its next collection"}, orgLimits[1:]...)
 		return &networkPlan{target: "update " + p.Type + " endpoint profile " + id, action: "update_endpoint_profile", before: before, after: given, reversible: true,
 			undo: "update the profile again with the before values", limits: limits,
 			do: func(ctx context.Context) error {
-				_, _, err := s.Client.Endpoints.UpdateProfile(ctx, id, patch)
+				_, _, err := s.API().Endpoints.UpdateProfile(ctx, id, patch)
 				return err
 			},
 			verify: func(ctx context.Context) (bool, any, error) {
 				now, err := s.EndpointProfiles(ctx)
 				for _, x := range now {
 					if string(x.ID) == id {
-						got, _ := fwd.Generic(x)
+						got, _ := model.Generic(x)
 						return true, got, err
 					}
 				}

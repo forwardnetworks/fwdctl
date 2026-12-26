@@ -6,8 +6,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const maxUnlinkedRows = 5000
@@ -28,7 +28,7 @@ select {device: d.name}`
 
 // unlinkedInterfaces lists the interfaces that are up but have no link in the topology (port-channels, and any interface with an LLDP neighbour), each with the neighbours its LLDP table names and whether each neighbour
 // name is the name of a device in the snapshot. A neighbour name that matches no device is the usual reason a link is missing (the neighbour is named differently from the device Forward collected, or is not collected).
-func unlinkedInterfaces(ctx context.Context, s *fwd.Session, in topologyInput, sid string) ([]map[string]any, map[string]any, []string, error) {
+func unlinkedInterfaces(ctx context.Context, s session.Session, in topologyInput, sid string) ([]map[string]any, map[string]any, []string, error) {
 	rows, _, trunc, err := s.RunNQEAll(ctx, in.NetworkID, sid, unlinkedQuery, maxUnlinkedRows)
 	if err != nil {
 		return nil, nil, nil, err

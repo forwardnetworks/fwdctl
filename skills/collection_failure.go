@@ -7,10 +7,12 @@ import (
 	"sort"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/model"
+	"github.com/forwardnetworks/fwdctl/modelport"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const collectionFailureName = "investigate-collection-failure"
@@ -59,7 +61,7 @@ func typesText(m map[string]int) string {
 	return strings.Join(parts, ", ")
 }
 
-func investigateCollectionFailure(ctx context.Context, s *fwd.Session, raw json.RawMessage) (result.Result, error) {
+func investigateCollectionFailure(ctx context.Context, s session.Session, raw json.RawMessage) (result.Result, error) {
 	var in collectionInput
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return result.Result{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
@@ -88,7 +90,7 @@ func investigateCollectionFailure(ctx context.Context, s *fwd.Session, raw json.
 	}); err != nil {
 		return result.Result{}, err
 	}
-	var snap *forward.Snapshot
+	var snap *domain.Snapshot
 	var snapErr error
 	if in.SnapshotID != "" {
 		snap, snapErr = s.Snapshot(ctx, in.NetworkID, in.SnapshotID)
@@ -98,18 +100,18 @@ func investigateCollectionFailure(ctx context.Context, s *fwd.Session, raw json.
 	if snapErr != nil {
 		return result.Result{}, snapErr
 	}
-	cx := fwd.Context(in.NetworkID, snap)
+	cx := modelport.SnapshotContext(in.NetworkID, snap)
 	if snap == nil {
 		return result.NewUnknown(collectionFailureName, "There is no snapshot to investigate", cx,
 			[]string{"the network has no snapshots (or the given one does not exist)"}, result.Options{})
 	}
-	sid := fwd.SnapshotIDPtr(snap)
-	state := fwd.StateOf(snap)
+	sid := session.SnapshotIDPtr(snap)
+	state := session.StateOf(snap)
 	if view == "history" {
 		// past collections stay valid while a newer snapshot is still processing, so this view does not wait for it
 		return collectionHistory(ctx, s, in, cx)
 	}
-	if fwd.InProgress(state) {
+	if model.InProgress(state) {
 		return result.NewUnknown(collectionFailureName, fmt.Sprintf("The snapshot is still %s; failures are not final", strings.ToLower(state)), cx,
 			[]string{fmt.Sprintf("snapshot state is %s; counts are incomplete until processing ends", state)}, result.Options{})
 	}
@@ -139,7 +141,7 @@ func investigateCollectionFailure(ctx context.Context, s *fwd.Session, raw json.
 	var evidence []result.Evidence
 	var problems, limits []string
 
-	if fwd.ProcessFailed(state) {
+	if model.ProcessFailed(state) {
 		problems = append(problems, "the snapshot ended "+state)
 		evidence = append(evidence, result.NewEvidence(result.EvCollection, "getSnapshot", sid, map[string]any{"snapshot_state": state}, "snapshot "+state))
 	}
@@ -161,13 +163,13 @@ func investigateCollectionFailure(ctx context.Context, s *fwd.Session, raw json.
 		}
 	}
 
-	m, err := s.SnapshotMetrics(ctx, fwd.SnapshotID(cx))
+	m, err := s.SnapshotMetrics(ctx, modelport.SnapshotID(cx))
 	if err != nil {
 		return result.Result{}, err
 	}
 	byCategory := map[string]map[string]int{}
 	for t, n := range m.CollectionFailures {
-		c := fwd.FailureCategory(t)
+		c := model.FailureCategory(t)
 		if byCategory[c] == nil {
 			byCategory[c] = map[string]int{}
 		}
@@ -199,7 +201,7 @@ func investigateCollectionFailure(ctx context.Context, s *fwd.Session, raw json.
 
 	// On a very large network this read can run past the HTTP timeout; it is one signal among several here, so a slow or failed read is a limit, not a reason to give no
 	// answer at all (view neighbors, which exists to answer this question on its own, still raises the error).
-	missing, merr := s.MissingDevices(ctx, in.NetworkID, fwd.SnapshotID(cx))
+	missing, merr := s.MissingDevices(ctx, in.NetworkID, modelport.SnapshotID(cx))
 	if merr != nil {
 		limits = append(limits, "unmodelled neighbour devices could not be read, so a missing one is not counted here: "+merr.Error()+"; raise FORWARD_TIMEOUT if this is a timeout, or read view neighbors on its own")
 	}
@@ -217,7 +219,7 @@ func investigateCollectionFailure(ctx context.Context, s *fwd.Session, raw json.
 	}
 
 	if len(problems) > 0 {
-		exc, readable, err := s.SnapshotExceptions(ctx, fwd.SnapshotID(cx))
+		exc, readable, err := s.SnapshotExceptions(ctx, modelport.SnapshotID(cx))
 		if err != nil {
 			return result.Result{}, err
 		}

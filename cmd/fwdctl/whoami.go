@@ -6,12 +6,12 @@ import (
 	"io"
 	"os"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/cliport"
 )
 
 // whoami says who the connection is: URL, login, organization and Forward version. It is the quickest proof that the credentials work.
-func whoami(session func() (*fwd.Session, error), stdout, stderr io.Writer) int {
-	s, err := session()
+func whoami(open func() (cliport.Session, error), stdout, stderr io.Writer) int {
+	s, err := open()
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 3

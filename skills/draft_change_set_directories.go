@@ -6,8 +6,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // draftDirectoryOp is edit-change-set directory_op: add, rename, move or delete a directory that change sets are filed under. A dry run reads the directories and says what would change;
@@ -24,7 +24,7 @@ func validDirPath(p string) bool {
 	return strings.HasPrefix(p, "/") && (p == "/" || !strings.HasSuffix(p, "/")) && !strings.Contains(p, "//")
 }
 
-func changeSetDirectoryOp(ctx context.Context, s *fwd.Session, in draftChangeSetInput) (result.Result, error) {
+func changeSetDirectoryOp(ctx context.Context, s session.Session, in draftChangeSetInput) (result.Result, error) {
 	d := in.DirectoryOp
 	cx := result.Context{NetworkID: in.NetworkID, State: "current"}
 	if len(in.Devices) > 0 || len(in.BGP) > 0 || len(in.Firewall) > 0 || in.Run || in.SnapshotID != "" || in.ChangeSetID != "" || in.Lifecycle != nil {
@@ -53,7 +53,7 @@ func changeSetDirectoryOp(ctx context.Context, s *fwd.Session, in draftChangeSet
 	if err != nil {
 		return result.Result{}, err
 	}
-	dirs, _, derr := s.Client.Predict.ListChangeSetDirectories(ctx, in.NetworkID)
+	dirs, _, derr := s.API().Predict.ListChangeSetDirectories(ctx, in.NetworkID)
 	if derr != nil {
 		if r, ok := denialResult(draftChangeSetName, derr, cx, "listing the network's change-set directories"); ok {
 			return r, nil
@@ -84,21 +84,21 @@ func changeSetDirectoryOp(ctx context.Context, s *fwd.Session, in draftChangeSet
 		ch.Action, verb, ch.After = "add_change_set_directory", "create directory "+strings.TrimRight(d.Path, "/")+"/"+d.Name, map[string]any{"directory": strings.TrimRight(d.Path, "/") + "/" + d.Name}
 		ch.Undo = "delete the empty directory (directory_op delete)"
 		do = func() error {
-			_, e := s.Client.Predict.AddChangeSetDirectory(ctx, in.NetworkID, d.Path, strings.TrimSpace(d.Name))
+			_, e := s.API().Predict.AddChangeSetDirectory(ctx, in.NetworkID, d.Path, strings.TrimSpace(d.Name))
 			return e
 		}
 	case "rename":
 		ch.Action, verb, ch.After = "rename_change_set_directory", "rename directory "+d.Path, map[string]any{"new_name": strings.TrimSpace(d.Name)}
 		ch.Undo = "rename it back (directory_op rename with its old last segment)"
 		do = func() error {
-			_, e := s.Client.Predict.RenameChangeSetDirectory(ctx, in.NetworkID, d.Path, strings.TrimSpace(d.Name))
+			_, e := s.API().Predict.RenameChangeSetDirectory(ctx, in.NetworkID, d.Path, strings.TrimSpace(d.Name))
 			return e
 		}
 	case "move":
 		ch.Action, verb, ch.After = "move_change_set_directory", "move directory "+d.Path+" under "+d.To, map[string]any{"new_parent": d.To}
 		ch.Undo = "move it back to its earlier parent"
 		do = func() error {
-			_, e := s.Client.Predict.MoveChangeSetDirectory(ctx, in.NetworkID, d.Path, d.To)
+			_, e := s.API().Predict.MoveChangeSetDirectory(ctx, in.NetworkID, d.Path, d.To)
 			return e
 		}
 	case "delete":
@@ -113,7 +113,7 @@ func changeSetDirectoryOp(ctx context.Context, s *fwd.Session, in draftChangeSet
 			ch.Undo = "create the directory again and move the change sets back; their earlier filing is in this result's before"
 		}
 		do = func() error {
-			_, e := s.Client.Predict.DeleteChangeSetDirectory(ctx, in.NetworkID, d.Path, d.AlsoDeleteChangeSets)
+			_, e := s.API().Predict.DeleteChangeSetDirectory(ctx, in.NetworkID, d.Path, d.AlsoDeleteChangeSets)
 			return e
 		}
 	}

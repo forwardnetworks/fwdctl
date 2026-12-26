@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const editWanCircuitName = "edit-wan-circuit"
@@ -33,11 +33,11 @@ type editWanCircuitInput struct {
 	Apply              bool    `json:"apply"`
 }
 
-func (e wanEnd) sdk() forward.WanCircuitConnection {
-	return forward.WanCircuitConnection{Device: e.Device, Port: e.Port, VLAN: e.VLAN, Name: e.Name}
+func (e wanEnd) sdk() domain.WanCircuitConnection {
+	return domain.WanCircuitConnection{Device: e.Device, Port: e.Port, VLAN: e.VLAN, Name: e.Name}
 }
 
-func wanText(c *forward.WanCircuit) string {
+func wanText(c *domain.WanCircuit) string {
 	if c == nil {
 		return ""
 	}
@@ -48,7 +48,7 @@ func wanText(c *forward.WanCircuit) string {
 // editWanCircuit creates, replaces or deletes one hand-defined WAN circuit: a point-to-point layer 2 link a provider carries between two sites,
 // modelled as a bridge with exactly two connections (a different VLAN may be used on each side). It reads the circuit first, so the dry run shows
 // before and after and the undo is the exact prior circuit; the write is read back. Circuits are not definable by an NQE query.
-func editWanCircuit(ctx context.Context, s *fwd.Session, raw json.RawMessage) (result.Result, error) {
+func editWanCircuit(ctx context.Context, s session.Session, raw json.RawMessage) (result.Result, error) {
 	var in editWanCircuitInput
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return result.Result{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
@@ -91,9 +91,9 @@ func editWanCircuit(ctx context.Context, s *fwd.Session, raw json.RawMessage) (r
 	if err != nil {
 		return result.Result{}, err
 	}
-	var want *forward.WanCircuit
+	var want *domain.WanCircuit
 	if !in.Delete {
-		want = &forward.WanCircuit{Name: in.Name, Connection1: in.Connection1.sdk(), Connection2: in.Connection2.sdk()}
+		want = &domain.WanCircuit{Name: in.Name, Connection1: in.Connection1.sdk(), Connection2: in.Connection2.sdk()}
 	}
 	limits := []string{"a change reaches the next processed snapshot (or, with backdate_snapshot_id, an existing one now); a WAN circuit is a bridge with exactly two connections and is defined by hand (an NQE query cannot generate one)"}
 	if plan != nil {

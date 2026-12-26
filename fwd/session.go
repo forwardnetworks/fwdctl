@@ -12,14 +12,17 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
 	"time"
 
 	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/ports"
 
-	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/modelport"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // DefaultTimeout bounds each HTTP call.
@@ -27,7 +30,13 @@ const DefaultTimeout = 120 * time.Second
 
 // Config is how to reach a Forward instance.
 type Config struct {
-	BaseURL  string
+	BaseURL string
+	// UIBase is the address a person opens Forward at, for the links on results. It is separate from BaseURL (an API
+	// address may be a proxy or an internal one) and never filled from it; "" means unknown, and results get no links. fwdctl sets it from
+	// FORWARD_UI_URL, else FORWARD_URL.
+	UIBase string
+	// UIRoutes is the UI route table; nil means the shipped model.ShippedUIRoutes.
+	UIRoutes modelport.UIRoutes
 	Username string // an API token's access key, or a login name
 	Password string // an API token's secret, or a password
 	// HTTPClient is optional. When set it is used as is and Insecure is ignored.
@@ -68,6 +77,9 @@ type Config struct {
 	// Hooks are extra SDK hooks the embedding program wants on every request (an audit logger, for example). They run after the
 	// session's own recorder. fwdctl sets none.
 	Hooks []forward.Hook
+	// Host is the machine's files and environment, for the skills that read an input file, write an export or read a secret. fwdctl sets the
+	// operating system's. A session without one refuses those inputs with session.ErrNoHost, which is what a server wants.
+	Host session.Host
 }
 
 // ConfigFromEnv reads FORWARD_URL, FORWARD_USERNAME, FORWARD_PASSWORD, FORWARD_INSECURE, FORWARD_CA_BUNDLE and FORWARD_TIMEOUT.
@@ -79,6 +91,12 @@ func ConfigFromEnv() Config {
 		Insecure:          truthy(os.Getenv("FORWARD_INSECURE")),
 		CABundle:          strings.TrimSpace(os.Getenv("FORWARD_CA_BUNDLE")),
 		ImpersonateUserID: strings.TrimSpace(os.Getenv("FORWARD_IMPERSONATE")),
+	}
+	// the address a person opens, for links on results: FORWARD_UI_URL, else FORWARD_URL. A FORWARD_UI_URL that is set but invalid gives no
+	// links rather than falling back: the person asked for a different address
+	c.UIBase = c.BaseURL
+	if ui := strings.TrimSpace(os.Getenv("FORWARD_UI_URL")); ui != "" {
+		c.UIBase = ui
 	}
 	// FORWARD_TIMEOUT (a Go duration, for example 600s) raises or lowers the time one HTTP call may take, response body included; the default is DefaultTimeout.
 	if d, err := time.ParseDuration(strings.TrimSpace(os.Getenv("FORWARD_TIMEOUT"))); err == nil && d > 0 {
@@ -119,6 +137,10 @@ func truthy(v string) bool {
 type Session struct {
 	Client *forward.Client
 
+	// uiBase and uiRoutes are Config.UIBase (normalised) and Config.UIRoutes, for the links on results.
+	uiBase   string
+	uiRoutes modelport.UIRoutes
+
 	// RetryWrites is Config.RetryWrites: whether skills.Run lets an applied write be retried.
 	RetryWrites bool
 
@@ -132,6 +154,7 @@ type Session struct {
 	readOnly     bool
 	forceRedact  bool
 	allowed      []string
+	host         session.Host // Config.Host; nil is the none-host
 
 	// NetworkDeleter, when set, performs every network deletion a skill asks for instead of the direct SDK call. A host that must route destructive calls through its own vetted
 	// path sets it (and may return ErrDeletionRefused to forbid deletion); fwdctl leaves it nil and the SDK deletes directly.
@@ -147,7 +170,7 @@ type Session struct {
 	NQEWait time.Duration
 
 	mu       sync.Mutex
-	ops      []result.Operation
+	ops      []modelport.Operation
 	insecure bool
 }
 
@@ -160,9 +183,6 @@ type OrganizationDeleter func(ctx context.Context, orgID string) error
 // ErrOrganizationDeletionRefused is what an OrganizationDeleter returns to say the host does not allow deleting organizations.
 var ErrOrganizationDeletionRefused = errors.New("organization deletion is not allowed by the host running this skill")
 
-// ErrDeletionRefused is what a NetworkDeleter returns to say the host does not allow deleting networks; skills report it as a refusal, not an error.
-var ErrDeletionRefused = errors.New("network deletion is not allowed by the host running this skill")
-
 // SupportOrSelf is the session for a change that needs Forward-support authority: the support login when one is configured, else the main login (which may itself be a support login). viaSupport says which.
 func (s *Session) SupportOrSelf() (sess *Session, viaSupport bool) {
 	if s.Support != nil {
@@ -173,6 +193,18 @@ func (s *Session) SupportOrSelf() (sess *Session, viaSupport bool) {
 
 // Insecure reports whether TLS verification is off for this session.
 func (s *Session) Insecure() bool { return s.insecure }
+
+// UI is the Forward UI base a person opens (normalised; "" when unknown) and the route table, for the links on results.
+func (s *Session) UI() modelport.UI { return modelport.UI{Base: s.uiBase, Routes: s.uiRoutes} }
+
+// normaliseUIBase is an absolute http or https URL with a host, without user info, query, fragment or a trailing slash; anything else is "".
+func normaliseUIBase(v string) string {
+	u, err := url.Parse(strings.TrimSpace(v))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.Opaque != "" {
+		return ""
+	}
+	return u.Scheme + "://" + u.Host + strings.TrimRight(u.EscapedPath(), "/")
+}
 
 // httpClient builds the client for a config: TLS verified against the system trust store, or not verified at all
 // when Insecure is set.
@@ -215,10 +247,11 @@ func NewSession(cfg Config) (*Session, error) {
 			return nil, err
 		}
 	}
-	s := &Session{insecure: cfg.Insecure && cfg.HTTPClient == nil, NQEMode: cfg.NQEMode, NQEWait: cfg.NQEWait, impersonated: cfg.ImpersonateUserID, readOnly: cfg.ReadOnly, forceRedact: cfg.ForceRedact}
-	authMode := forward.AuthMode("")
+	s := &Session{insecure: cfg.Insecure && cfg.HTTPClient == nil, NQEMode: cfg.NQEMode, NQEWait: cfg.NQEWait, impersonated: cfg.ImpersonateUserID, readOnly: cfg.ReadOnly, forceRedact: cfg.ForceRedact, host: cfg.Host,
+		uiBase: normaliseUIBase(cfg.UIBase), uiRoutes: cfg.UIRoutes}
+	authMode := ports.AuthMode("")
 	if cfg.ImpersonateUserID != "" {
-		authMode = forward.AuthModeBrowser
+		authMode = ports.AuthModeBrowser
 		hc = readOnlyClient(hc)
 	}
 	if cfg.ReadOnly {
@@ -314,31 +347,33 @@ type readOnlyTransport struct{ next http.RoundTripper }
 func (t readOnlyTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	switch r.Method {
 	case http.MethodPut, http.MethodPatch, http.MethodDelete:
+		session.NoteNotSent(r.Context(), r.Method, r.URL.Path)
 		return nil, fmt.Errorf("%w: this session is impersonating another user and is read-only (%s %s)%w", ErrGuardRefused, r.Method, r.URL.Path, permanent)
 	}
 	return t.next.RoundTrip(r)
 }
 
 // record is the SDK hook: one Operation per response (or transport error).
-func (s *Session) record(_ context.Context, ev forward.Event) {
+func (s *Session) record(ctx context.Context, ev forward.Event) {
 	if ev.Type != forward.EventResponse {
 		return
 	}
+	session.NoteRequest(ctx, ev.Method, ev.Path, ev.Operation, ev.StatusCode) // what this run sent that can change something, for the run's result
 	name := ev.Operation
 	if name == "" {
 		name = ev.Method + " " + ev.Path
 	}
 	s.mu.Lock()
-	s.ops = append(s.ops, result.Operation{Operation: name, Status: ev.StatusCode,
+	s.ops = append(s.ops, modelport.Operation{Operation: name, Status: ev.StatusCode,
 		DurationMS: float64(ev.Duration.Microseconds()) / 1000})
 	s.mu.Unlock()
 }
 
 // Operations returns a copy of the log.
-func (s *Session) Operations() []result.Operation {
+func (s *Session) Operations() []modelport.Operation {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return append([]result.Operation(nil), s.ops...)
+	return append([]modelport.Operation(nil), s.ops...)
 }
 
 // Annotate attaches what a wrapper learned (row count, truncation) to the most recent operation.
@@ -361,24 +396,8 @@ func intp(n int) *int { return &n }
 
 // forwardNotFound reports an HTTP 404 from Forward.
 func forwardNotFound(err error) bool {
-	var er *forward.ErrorResponse
+	var er *ports.ErrorResponse
 	return errors.As(err, &er) && er.Response != nil && er.Response.StatusCode == 404
-}
-
-// NotAcceptable reports Forward's 406. A text endpoint (the collection log) asked for text/plain answers its own error page in JSON,
-// which Forward then refuses as not acceptable: the 406 stands in for the real error (for a log, no collection data), not a bad request.
-// Status reports the HTTP status of a Forward error response, or 0 when err is not one.
-func Status(err error) int {
-	var er *forward.ErrorResponse
-	if errors.As(err, &er) && er.Response != nil {
-		return er.Response.StatusCode
-	}
-	return 0
-}
-
-func NotAcceptable(err error) bool {
-	var er *forward.ErrorResponse
-	return errors.As(err, &er) && er.Response != nil && er.Response.StatusCode == 406
 }
 
 // SetInsecureForTest marks the session insecure without changing its transport, so a test can check that
@@ -386,3 +405,6 @@ func NotAcceptable(err error) bool {
 func (s *Session) SetInsecureForTest() { s.insecure = true }
 
 const retryAttempts = 4
+
+// ErrDeletionRefused is what a NetworkDeleter returns to say the host does not allow deleting networks; skills report it as a refusal, not an error.
+var ErrDeletionRefused = errors.New("network deletion is not allowed by the host running this skill")

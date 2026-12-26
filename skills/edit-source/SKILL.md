@@ -8,6 +8,7 @@ metadata:
   summary: "sources: devices, logins, discovery"
   maturity: "1"
   class: write
+  placement: "credential"
   effect: "network"
   secrets: "true"
   reversible: "false"

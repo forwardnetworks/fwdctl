@@ -8,6 +8,7 @@ metadata:
   summary: "note, reprocess, delete"
   maturity: "2"
   class: write
+  placement: "outside_reach"
   effect: "network"
   secrets: "true"
   reversible: "false"

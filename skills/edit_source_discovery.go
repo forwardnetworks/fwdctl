@@ -8,9 +8,10 @@ import (
 	"strings"
 	"time"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/model"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // maxDiscoveredAdds is how many discovered devices one add_discovered call adds.
@@ -18,14 +19,14 @@ const maxDiscoveredAdds = 50
 
 // planDiscovery manages Forward's device discovery. start scans the network FROM A COLLECTOR (a subnet scan or a seeded or direct discovery), so it is a dry run that says so and applies only with confirm equal to the
 // discovery type; stop ends the running discovery (confirm "stop"); add_discovered adds named discovered devices as classic devices, each pinned to the collector of the job that found it (confirm equal to the count).
-func planDiscovery(ctx context.Context, s *fwd.Session, in editSourceInput) (*networkPlan, error) {
+func planDiscovery(ctx context.Context, s session.Session, in editSourceInput) (*networkPlan, error) {
 	if err := noSecretInputs(in); err != nil {
 		return nil, err
 	}
 	if in.Action == "schedule_create" || in.Action == "schedule_delete" {
 		return planDiscoverySchedule(ctx, s, in)
 	}
-	found, _, err := s.Client.DeviceDiscovery.ListDiscovered(ctx, in.NetworkID, time.Time{})
+	found, _, err := s.API().DeviceDiscovery.ListDiscovered(ctx, in.NetworkID, time.Time{})
 	if err != nil {
 		return nil, err
 	}
@@ -48,9 +49,16 @@ func planDiscovery(ctx context.Context, s *fwd.Session, in editSourceInput) (*ne
 		if len(running) > 0 {
 			return nil, fmt.Errorf("%w: a discovery is already running (job %v, started %v); Forward refuses a second: stop it first (action stop) or wait", ErrInvalidInput, running[0]["id"], running[0]["started_at"])
 		}
-		rate := forward.DefaultMaxScanConnectionsPerSecond
-		if org, _, oerr := s.Client.Collectors.GetOrganizationSettings(ctx); oerr == nil && org.MaxScanConnectionsPerSecond != nil {
-			rate = *org.MaxScanConnectionsPerSecond
+		// rate stays 0 when the settings are not read: nothing is then worked out from a rate nobody read
+		rate, rateLine := 0, ""
+		if org, _, oerr := s.API().Collectors.GetOrganizationSettings(ctx); oerr == nil {
+			rate = domain.DefaultMaxScanConnectionsPerSecond
+			if org.MaxScanConnectionsPerSecond != nil {
+				rate = *org.MaxScanConnectionsPerSecond
+			}
+			rateLine = "The organization's scan rate limit is " + strconv.Itoa(rate) + " connections per second (maxScanConnectionsPerSecond)"
+		} else {
+			rateLine = "The organization's scan rate limit could not be read (" + oerr.Error() + "), so how fast this scans is unknown: Forward's default is " + strconv.Itoa(domain.DefaultMaxScanConnectionsPerSecond) + " connections per second, and the organization may have set another"
 		}
 		collector := def.CollectorID
 		if collector == "" {
@@ -61,12 +69,12 @@ func planDiscovery(ctx context.Context, s *fwd.Session, in editSourceInput) (*ne
 		return &networkPlan{target: fmt.Sprintf("start a %s discovery of %s from %s on network %s", typ, targets, collector, in.NetworkID), action: "start_discovery", after: params, reversible: true, confirm: typ,
 			undo: "stop it (action stop); what it already found stays listed (inspect-collection view discovery)",
 			limits: append(scope,
-				"this scans: the collector probes the named addresses (connections, and logins for the types that log in) until the job ends or is stopped, so it touches the customer network. The organization's scan rate limit is "+strconv.Itoa(rate)+" connections per second (maxScanConnectionsPerSecond)",
+				"this scans: the collector probes the named addresses (connections, and logins for the types that log in) until the job ends or is stopped, so it touches the customer network. "+rateLine,
 				"Forward answers 409 if a discovery is already running, and refuses a type that logs in to devices when the organization's exploratory-login setting is off; start returns once the job is queued: read the outcome with inspect-collection view discovery",
-				"needs MANAGE_COLLECTION_SOURCES; apply needs confirm equal to the discovery type ("+typ+")",
+				"needs EDIT_COLLECTION_SOURCES (MANAGE_COLLECTION_SOURCES before 26.12); apply needs confirm equal to the discovery type ("+typ+")",
 			),
 			do: func(ctx context.Context) error {
-				_, _, err := s.Client.DeviceDiscovery.Start(ctx, in.NetworkID, def.CollectorID, params)
+				_, _, err := s.API().DeviceDiscovery.Start(ctx, in.NetworkID, def.CollectorID, params)
 				return err
 			}}, nil
 	case "stop":
@@ -77,7 +85,7 @@ func planDiscovery(ctx context.Context, s *fwd.Session, in editSourceInput) (*ne
 			undo:   "none: start a new discovery (action start); what the stopped one found stays listed",
 			limits: []string{"apply needs confirm \"stop\"; what the job already found stays listed"},
 			do: func(ctx context.Context) error {
-				_, err := s.Client.DeviceDiscovery.Stop(ctx, in.NetworkID)
+				_, err := s.API().DeviceDiscovery.Stop(ctx, in.NetworkID)
 				return err
 			}}, nil
 	case "add_discovered":
@@ -98,7 +106,7 @@ func planDiscovery(ctx context.Context, s *fwd.Session, in editSourceInput) (*ne
 		if len(names) == 0 || len(names) > maxDiscoveredAdds {
 			return nil, fmt.Errorf("%w: add_discovered takes 1 to %d names", ErrInvalidInput, maxDiscoveredAdds)
 		}
-		classic, _, cerr := s.Client.ClassicDevices.List(ctx, in.NetworkID)
+		classic, _, cerr := s.API().ClassicDevices.List(ctx, in.NetworkID)
 		if cerr != nil {
 			return nil, cerr
 		}
@@ -106,11 +114,11 @@ func planDiscovery(ctx context.Context, s *fwd.Session, in editSourceInput) (*ne
 		for _, d := range classic {
 			have[strings.ToLower(d.Name)] = true
 		}
-		byName := map[string]forward.DiscoveredDevice{}
+		byName := map[string]domain.DiscoveredDevice{}
 		for _, d := range found.Devices {
 			byName[d.Name] = d
 		}
-		var reqs []forward.ClassicDeviceRequest
+		var reqs []domain.ClassicDeviceRequest
 		var rows []map[string]any
 		var problems []string
 		for _, n := range names {
@@ -133,7 +141,7 @@ func planDiscovery(ctx context.Context, s *fwd.Session, in editSourceInput) (*ne
 			if j := found.JobFor(d); j != nil {
 				collector = string(j.CollectorID)
 			}
-			reqs = append(reqs, forward.ClassicDeviceRequest{Name: d.Name, Host: d.Host, Type: d.Type, Port: d.Port, CLICredentialID: d.CLICredentialID, HTTPCredentialID: d.HTTPCredentialID,
+			reqs = append(reqs, domain.ClassicDeviceRequest{Name: d.Name, Host: d.Host, Type: d.Type, Port: d.Port, CLICredentialID: d.CLICredentialID, HTTPCredentialID: d.HTTPCredentialID,
 				SNMPCredentialID: d.SNMPCredentialID, JumpServerID: d.JumpServerID, CollectorID: collector})
 			rows = append(rows, map[string]any{"name": d.Name, "host": d.Host, "type": d.Type, "collector": collector, "cli_credential": d.CLICredentialID, "snmp_credential": d.SNMPCredentialID, "jump_server": d.JumpServerID})
 		}
@@ -150,14 +158,14 @@ func planDiscovery(ctx context.Context, s *fwd.Session, in editSourceInput) (*ne
 			},
 			do: func(ctx context.Context) error {
 				for _, r := range reqs {
-					if _, _, err := s.Client.ClassicDevices.Create(ctx, in.NetworkID, r); err != nil {
+					if _, _, err := s.API().ClassicDevices.Create(ctx, in.NetworkID, r); err != nil {
 						return fmt.Errorf("adding %s: %w", r.Name, err)
 					}
 				}
 				return nil
 			},
 			verify: func(ctx context.Context) (bool, any, error) {
-				l, _, e := s.Client.ClassicDevices.List(ctx, in.NetworkID)
+				l, _, e := s.API().ClassicDevices.List(ctx, in.NetworkID)
 				got := map[string]bool{}
 				for _, d := range l {
 					got[d.Name] = true
@@ -170,7 +178,7 @@ func planDiscovery(ctx context.Context, s *fwd.Session, in editSourceInput) (*ne
 				return true, nil, e
 			}}, nil
 	}
-	return nil, fmt.Errorf("%w: discovery takes action start, stop or add_discovered", ErrInvalidInput)
+	return nil, refuseAction(in.Object)
 }
 
 // discoveryDef is the definition of a discovery start or of the params of a scheduled one.
@@ -195,29 +203,29 @@ type discoveryDef struct {
 }
 
 // params builds the SDK's discovery params and a phrase for what is scanned; a CLOUD discovery is allowed only when allowCloud (it cannot be scheduled).
-func (def discoveryDef) params(allowCloud bool) (forward.DiscoveryParams, string, error) {
+func (def discoveryDef) params(allowCloud bool) (domain.DiscoveryParams, string, error) {
 	switch strings.ToUpper(def.Type) {
 	case "SUBNET_SCAN":
-		p := forward.SubnetScanParams{Subnets: def.Subnets, Hosts: def.Hosts, SubnetsToSkip: def.SubnetsToSkip, HostnamesToSkip: def.HostnamesToSkip, JumpServerIDs: def.JumpServerIDs,
+		p := domain.SubnetScanParams{Subnets: def.Subnets, Hosts: def.Hosts, SubnetsToSkip: def.SubnetsToSkip, HostnamesToSkip: def.HostnamesToSkip, JumpServerIDs: def.JumpServerIDs,
 			TryDirectConnection: def.TryDirectConnection, Protocols: def.Protocols, ConnectionScanPorts: def.ConnectionScanPorts}
 		if len(p.Subnets) == 0 && len(p.Hosts) == 0 {
 			return nil, "", fmt.Errorf("%w: a SUBNET_SCAN needs subnets or hosts", ErrInvalidInput)
 		}
 		return p, fmt.Sprintf("%d subnet(s) and %d host(s)", len(p.Subnets), len(p.Hosts)), nil
 	case "SEEDED":
-		p := forward.SeededDiscoveryParams{SeedDevices: def.SeedDevices, SNMPCredentialID: def.SNMPCredentialID, JumpServerID: def.JumpServerID, Recursive: def.Recursive,
+		p := domain.SeededDiscoveryParams{SeedDevices: def.SeedDevices, SNMPCredentialID: def.SNMPCredentialID, JumpServerID: def.JumpServerID, Recursive: def.Recursive,
 			AllowedSubnets: def.AllowedSubnets, SubnetsToSkip: def.SubnetsToSkip, HostsToSkip: def.HostsToSkip}
 		if len(p.SeedDevices) == 0 {
 			return nil, "", fmt.Errorf("%w: a SEEDED discovery needs seed_devices (IP addresses)", ErrInvalidInput)
 		}
 		return p, fmt.Sprintf("%d seed device(s)%s", len(p.SeedDevices), map[bool]string{true: ", recursively", false: ""}[p.Recursive]), nil
 	case "DIRECT":
-		return forward.DirectDiscoveryParams{}, "the neighbours of the network's own devices", nil
+		return domain.DirectDiscoveryParams{}, "the neighbours of the network's own devices", nil
 	case "CLOUD":
 		if !allowCloud {
 			return nil, "", fmt.Errorf("%w: a CLOUD discovery cannot be scheduled (Forward does not schedule it)", ErrInvalidInput)
 		}
-		p := forward.CloudDiscoveryParams{SetupIDs: def.SetupIDs}
+		p := domain.CloudDiscoveryParams{SetupIDs: def.SetupIDs}
 		if len(p.SetupIDs) == 0 {
 			return nil, "", fmt.Errorf("%w: a CLOUD discovery needs setup_ids (the cloud setup names)", ErrInvalidInput)
 		}
@@ -227,7 +235,7 @@ func (def discoveryDef) params(allowCloud bool) (forward.DiscoveryParams, string
 }
 
 // planDiscoverySchedule creates or deletes a scheduled discovery. An enabled schedule scans the network again on its schedule (or after every collection when it has none) from the network's default collector.
-func planDiscoverySchedule(ctx context.Context, s *fwd.Session, in editSourceInput) (*networkPlan, error) {
+func planDiscoverySchedule(ctx context.Context, s session.Session, in editSourceInput) (*networkPlan, error) {
 	switch in.Action {
 	case "schedule_create":
 		var def struct {
@@ -253,10 +261,10 @@ func planDiscoverySchedule(ctx context.Context, s *fwd.Session, in editSourceInp
 		if perr != nil {
 			return nil, perr
 		}
-		d := forward.ScheduledDiscoveryDefinition{Enabled: def.Enabled, Name: def.Name, Params: params}
+		d := domain.ScheduledDiscoveryDefinition{Enabled: def.Enabled, Name: def.Name, Params: params}
 		when := "after every collection"
 		if def.Schedule != nil {
-			d.Schedule = &forward.DiscoverySchedule{TimeZone: def.Schedule.TimeZone, DaysOfTheWeek: def.Schedule.DaysOfTheWeek, Times: def.Schedule.Times,
+			d.Schedule = &domain.DiscoverySchedule{TimeZone: def.Schedule.TimeZone, DaysOfTheWeek: def.Schedule.DaysOfTheWeek, Times: def.Schedule.Times,
 				DayOfTheWeek: def.Schedule.DayOfTheWeek, WeekOfTheMonth: def.Schedule.WeekOfTheMonth, Time: def.Schedule.Time}
 			when = "on its schedule"
 		}
@@ -271,23 +279,23 @@ func planDiscoverySchedule(ctx context.Context, s *fwd.Session, in editSourceInp
 				"Forward does not send skip lists back on a read, so a stored schedule always shows them empty; apply needs confirm equal to the schedule name",
 			},
 			do: func(ctx context.Context) error {
-				_, _, err := s.Client.DeviceDiscovery.CreateScheduled(ctx, in.NetworkID, d)
+				_, _, err := s.API().DeviceDiscovery.CreateScheduled(ctx, in.NetworkID, d)
 				return err
 			}}, nil
 	case "schedule_delete":
-		l, _, err := s.Client.DeviceDiscovery.ListScheduled(ctx, in.NetworkID)
+		l, _, err := s.API().DeviceDiscovery.ListScheduled(ctx, in.NetworkID)
 		if err != nil {
 			return nil, err
 		}
 		for _, x := range l {
 			if x.ID == in.Name || strings.EqualFold(x.Name, in.Name) {
-				before, _ := fwd.Generic(x)
+				before, _ := model.Generic(x)
 				id := x.ID
 				return &networkPlan{target: fmt.Sprintf("delete scheduled discovery %q (%s) from network %s", x.Name, x.ID, in.NetworkID), action: "delete_scheduled_discovery", before: before, reversible: true, confirm: id,
 					undo:   "create it again from the before values (action schedule_create)",
 					limits: []string{"its discovered devices stay listed; apply needs confirm equal to the schedule id"},
 					do: func(ctx context.Context) error {
-						_, err := s.Client.DeviceDiscovery.DeleteScheduled(ctx, in.NetworkID, id)
+						_, err := s.API().DeviceDiscovery.DeleteScheduled(ctx, in.NetworkID, id)
 						return err
 					}}, nil
 			}

@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/ports"
 )
 
 // selfSigned is a TLS server with a certificate no system root trusts, like a self-signed Forward.
@@ -33,7 +33,7 @@ func selfSigned(t *testing.T) *httptest.Server {
 
 func list(t *testing.T, s *Session) error {
 	t.Helper()
-	_, _, err := s.Client.Snapshots.List(context.Background(), "n1", forward.SnapshotListOptions{})
+	_, _, err := s.Client.Snapshots.List(context.Background(), "n1", ports.SnapshotListOptions{})
 	return err
 }
 

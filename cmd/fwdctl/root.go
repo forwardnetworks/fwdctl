@@ -13,8 +13,9 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
-	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/cliport"
+	"github.com/forwardnetworks/fwdctl/modelport"
+	"github.com/forwardnetworks/fwdctl/session"
 	"github.com/forwardnetworks/fwdctl/skills"
 )
 
@@ -22,7 +23,7 @@ import (
 type app struct {
 	in       io.Reader
 	out, err io.Writer
-	session  func() (*fwd.Session, error)
+	session  func() (cliport.Session, error)
 	conn     connOptions
 	top      string
 	root     *cobra.Command
@@ -369,7 +370,7 @@ func (a *app) updateCmd() *cobra.Command {
 		},
 	}
 	c.Flags().BoolVar(&check, "check", false, "only report whether a newer release exists (exit 2 when one does)")
-	c.Flags().StringVar(&tag, "version", "", "install this release (for example v0.5.48) instead of the newest")
+	c.Flags().StringVar(&tag, "version", "", "install this release (for example v26.12.1) instead of the newest")
 	c.Flags().BoolVar(&force, "force", false, "install even when it is not newer, or replace a development build")
 	return c
 }
@@ -569,9 +570,9 @@ func (a *app) runSkill(name, file, format, list string, withOps bool) int {
 	if err != nil {
 		// no session (credentials missing, an empty allow-list): a consumer that parses stdout still gets an error result with its kind
 		if format == "json" {
-			e := result.NewError(name, err.Error(), result.Context{NetworkID: networkOf(obj)})
-			if e.ErrorKind = fwd.ErrorKind(err); e.ErrorKind == fwd.KindOther {
-				e.ErrorKind = fwd.KindInvalidInput // missing credentials, an empty allow-list: the configuration given, not Forward
+			e := cliport.NewError(name, err.Error(), cliport.Context{NetworkID: networkOf(obj)})
+			if e.ErrorKind = session.ErrorKind(err); e.ErrorKind == session.KindOther {
+				e.ErrorKind = session.KindInvalidInput // missing credentials, an empty allow-list: the configuration given, not Forward
 			}
 			a.emit(e)
 		}
@@ -588,23 +589,23 @@ func (a *app) runSkill(name, file, format, list string, withOps bool) int {
 	}
 	stop := func() {}
 	if !quiet {
-		sess.Progress = func(stage string, done, total int64, elapsed time.Duration) {
-			fmt.Fprintf(a.err, "fwdctl run %s: %s\n", name, fwd.ProgressLine(stage, done, total, elapsed))
-		}
+		sess.SetProgress(func(stage string, done, total int64, elapsed time.Duration) {
+			fmt.Fprintf(a.err, "fwdctl run %s: %s\n", name, modelport.ProgressLine(stage, done, total, elapsed))
+		})
 		stop = heartbeat(a.err, heartbeatEvery, "fwdctl run "+name)
 	}
 	r, err := skills.Run(context.Background(), name, sess, raw)
 	stop()
-	if r.Mode == result.ModeDryRun && !quiet {
+	if r.Mode == cliport.ModeDryRun && !quiet {
 		fmt.Fprintln(a.err, "dry run: nothing was changed (status ok means the plan is valid, not that it was done); add \"apply\": true to do it")
 	}
 	if errors.Is(err, skills.ErrInvalidInput) || errors.Is(err, skills.ErrUnknown) {
 		// a consumer that parses stdout gets the same envelope as for any other failure, with status error; the plain line still goes to stderr and the exit status stays 64
 		if format == "json" {
-			e := result.NewError(name, err.Error(), result.Context{NetworkID: networkOf(obj)})
-			e.ErrorKind = fwd.KindInvalidInput
-			if errors.Is(err, fwd.ErrGuardRefused) {
-				e.ErrorKind = fwd.KindRefused
+			e := cliport.NewError(name, err.Error(), cliport.Context{NetworkID: networkOf(obj)})
+			e.ErrorKind = session.KindInvalidInput
+			if errors.Is(err, modelport.ErrGuardRefused) {
+				e.ErrorKind = session.KindRefused
 			}
 			a.emit(e)
 		}
@@ -642,24 +643,24 @@ func (a *app) runSkill(name, file, format, list string, withOps bool) int {
 		}
 		fmt.Fprintln(a.err, "note: this result has no list of rows to print as a "+format+"; showing the whole result as JSON")
 	}
-	if r.Status == result.Error && r.ErrorKind == "" {
-		r.ErrorKind = fwd.KindOther // an error result a skill built itself: it gives no cause the CLI could classify
+	if r.Status == cliport.Error && r.ErrorKind == "" {
+		r.ErrorKind = session.KindOther // an error result a skill built itself: it gives no cause the CLI could classify
 	}
 	a.emit(r)
 	return exitFor[r.Status]
 }
 
 // warnInsecure tells the operator, once per process, that verification is off.
-func warnInsecure(stderr io.Writer, s *fwd.Session) {
+func warnInsecure(stderr io.Writer, s cliport.Session) {
 	if s != nil && s.Insecure() {
 		fmt.Fprintln(stderr, "warning: FORWARD_INSECURE is set: TLS certificate verification is DISABLED for this run.")
 	}
 }
 
 // errorResult is the `error` result for a skill that could not run (transport, auth, an unexpected Forward answer).
-func errorResult(name string, err error, obj map[string]any, sess *fwd.Session) result.Result {
-	r := result.NewError(name, err.Error(), result.Context{NetworkID: networkOf(obj)})
-	r.ErrorKind = fwd.ErrorKind(err)
+func errorResult(name string, err error, obj map[string]any, sess cliport.Session) cliport.Result {
+	r := cliport.NewError(name, err.Error(), cliport.Context{NetworkID: networkOf(obj)})
+	r.ErrorKind = session.ErrorKind(err)
 	r.Operations = sess.Operations()
 	return r
 }

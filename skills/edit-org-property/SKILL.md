@@ -8,6 +8,7 @@ metadata:
   summary: "change an org-wide setting"
   maturity: "1"
   class: write
+  placement: "outside_reach"
   effect: "org"
   secrets: "false"
   reversible: "true"

@@ -7,10 +7,11 @@ import (
 	"sort"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/model"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // The describe view of verify-change (the retired review-change-set skill): it reports under the surviving skill's name.
@@ -24,7 +25,7 @@ type reviewChangeSetInput struct {
 
 // reviewChangeSet (verify-change view describe) describes a Predict change set before anyone runs or commits it: what it is based on, which devices it edits,
 // whether it has been predicted, and what its checks say on the base and on the newest prediction. It runs nothing.
-func reviewChangeSet(ctx context.Context, s *fwd.Session, raw json.RawMessage) (result.Result, error) {
+func reviewChangeSet(ctx context.Context, s session.Session, raw json.RawMessage) (result.Result, error) {
 	var in reviewChangeSetInput
 	if err := json.Unmarshal(raw, &in); err != nil || in.ChangeSetID == "" {
 		return result.Result{}, fmt.Errorf("%w: view describe requires change_set_id", ErrInvalidInput)
@@ -39,7 +40,7 @@ func reviewChangeSet(ctx context.Context, s *fwd.Session, raw json.RawMessage) (
 			[]string{"no such change set in this network (ids are matched exactly)"}, result.Options{})
 	}
 	content := s.ChangeContent(ctx, in.NetworkID, in.ChangeSetID)
-	devices := forward.EditedDevices(content.Committed)
+	devices := domain.EditedDevices(content.Committed)
 	if devices == nil {
 		devices = []string{}
 	}
@@ -51,7 +52,7 @@ func reviewChangeSet(ctx context.Context, s *fwd.Session, raw json.RawMessage) (
 	} else {
 		detail["committed"] = stagedChanges(content.Committed)
 	}
-	draftDevices := forward.EditedDevices(content.Draft)
+	draftDevices := domain.EditedDevices(content.Draft)
 	if content.DraftErr != nil {
 		limits = append(limits, "the draft could not be read: "+content.DraftErr.Error())
 	} else {
@@ -126,7 +127,7 @@ func reviewChangeSet(ctx context.Context, s *fwd.Session, raw json.RawMessage) (
 		for _, id := range ids {
 			a := after[id]
 			b, had := base[id]
-			if fwd.IsBad(a.status) && !(had && fwd.IsBad(b.status)) || had && a.violations > b.violations {
+			if model.IsBad(a.status) && !(had && model.IsBad(b.status)) || had && a.violations > b.violations {
 				worse = append(worse, map[string]any{"check_id": id, "name": a.name, "status_before": b.status, "status_after": a.status,
 					"violations_before": b.violations, "violations_after": a.violations})
 				failed = append(failed, a.name)
@@ -138,15 +139,16 @@ func reviewChangeSet(ctx context.Context, s *fwd.Session, raw json.RawMessage) (
 		}
 	}
 
+	var omitted []result.Omission
 	if in.Device != "" {
 		if d, err := s.SecurityRulesDiff(ctx, in.NetworkID, in.ChangeSetID, in.Device); err != nil {
 			limits = append(limits, "the firewall rule diff for "+in.Device+" could not be read: "+err.Error())
 		} else if d != nil {
-			counts := map[string]int{}
-			for _, e := range d.Entries {
-				counts[e.DiffType]++
+			var unnamed int
+			detail["security_rules_diff"], omitted, unnamed = describedRules(in.Device, d)
+			if unnamed > 0 {
+				limits = append(limits, fmt.Sprintf("%d firewall rule(s) of %s were read without an id, so their rule_id is empty and cannot be used to edit, move or remove them", unnamed, in.Device))
 			}
-			detail["security_rules_diff"] = map[string]any{"device": in.Device, "rulebases": len(d.Rulebases), "entries_by_change": counts}
 		}
 	}
 
@@ -155,13 +157,13 @@ func reviewChangeSet(ctx context.Context, s *fwd.Session, raw json.RawMessage) (
 	switch {
 	case len(failed) > 0:
 		return result.Build(reviewChangeSetName, result.Failed, fmt.Sprintf("Change set %q makes %d check(s) worse on its prediction: %v", cs.Name, len(failed), failed),
-			result.Deterministic, cx, result.Options{Evidence: ev, Limits: limits, NextActions: next})
+			result.Deterministic, cx, result.Options{Evidence: ev, Omitted: omitted, Limits: limits, NextActions: next})
 	case newest == "" || after == nil:
 		return result.Build(reviewChangeSetName, result.Unknown, fmt.Sprintf("Change set %q edits %d device(s); its effect is not measured", cs.Name, len(devices)),
-			result.NoBasis, cx, result.Options{Evidence: ev, Limits: append(limits, "no prediction result was read")})
+			result.NoBasis, cx, result.Options{Evidence: ev, Omitted: omitted, Limits: append(limits, "no prediction result was read")})
 	}
 	return result.Build(reviewChangeSetName, result.OK, fmt.Sprintf("Change set %q edits %d device(s); no check got worse on its newest prediction %s", cs.Name, len(devices), newest),
-		result.Deterministic, cx, result.Options{Evidence: ev, Limits: limits, NextActions: next})
+		result.Deterministic, cx, result.Options{Evidence: ev, Omitted: omitted, Limits: limits, NextActions: next})
 }
 
 type checkOutcome struct {
@@ -171,7 +173,7 @@ type checkOutcome struct {
 	definition json.RawMessage
 }
 
-func outcomes(list []forward.ChangeSetCheckResult) map[string]checkOutcome {
+func outcomes(list []domain.ChangeSetCheckResult) map[string]checkOutcome {
 	out := make(map[string]checkOutcome, len(list))
 	for _, c := range list {
 		o := checkOutcome{name: c.Name, status: c.Status, definition: c.Definition}
@@ -193,9 +195,9 @@ func predictionFinished(state string) bool {
 }
 
 // stagedChanges lists, per edited device, what is staged: the number of CLI command lines, a whole-config replacement, pending firewall rule changes (the rules are read with a security rules diff, device by device), the BGP advertisements injected or modified, and the ones withdrawn (keys only).
-func stagedChanges(changes map[string]forward.DeviceChanges) map[string]any {
+func stagedChanges(changes map[string]domain.DeviceChanges) map[string]any {
 	out := map[string]any{}
-	for _, dev := range forward.EditedDevices(changes) {
+	for _, dev := range domain.EditedDevices(changes) {
 		c := changes[dev]
 		row := map[string]any{}
 		if c.Commands != "" {
@@ -230,7 +232,7 @@ func stagedChanges(changes map[string]forward.DeviceChanges) map[string]any {
 const maxProgressReads = 5
 
 // processingMap is where a snapshot's processing stands, for the evidence of an unfinished prediction.
-func processingMap(p fwd.Processing) map[string]any {
+func processingMap(p session.Processing) map[string]any {
 	m := map[string]any{"line": p.Line()}
 	if p.Err != nil {
 		return m

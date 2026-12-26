@@ -6,8 +6,8 @@ import (
 	"sort"
 	"sync"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // busyNetworks is how many networks are read at once.
@@ -21,7 +21,7 @@ func activelyBusy(state string) bool {
 
 // busyAcrossOrg answers "is anything being processed right now, in any network this login can see": every snapshot that is UNPACKING, PROCESSING or RESTORING.
 // It reads each network's snapshot list; a network that cannot be read is named, and then "nothing is processing" is not claimed (unknown, never a pass).
-func busyAcrossOrg(ctx context.Context, s *fwd.Session, cx result.Context) (result.Result, error) {
+func busyAcrossOrg(ctx context.Context, s session.Session, cx result.Context) (result.Result, error) {
 	nets, err := s.Networks(ctx)
 	if err != nil {
 		return result.Result{}, err

@@ -34,6 +34,7 @@ layer even if the worker thread computing it has not stopped -- it is tracked he
 
 `GET /api/jobs/active` and `GET /api/jobs/completed` (`JobsController`), the same ADMINISTER_SYSTEM-gated admin surface the GUI's System Overview page calls.
 An organization administrator already has ADMINISTER_SYSTEM. Rows may be grouped (Forward groups identical jobs); `total_count`/`count` says how many a row stands for.
+Without it the read answers 403 and the result is `unknown`, saying so and pointing at `inspect-snapshots` with `snapshot_id`: the only progress a network user can read (each stage's state, start, elapsed minutes and last report).
 
 ## Reading a row
 
@@ -50,7 +51,8 @@ Completed: the same shape plus `state` (`SUCCEEDED`, `FAILED`, `CANCELED` or `TI
 being wedged. Cross-check against the job's own size before treating it as hung. It flags two different things under one name: a row whose
 `longest_running_time_seconds` is past the threshold (actually computing too long), or a row at `running: 0` whose `duration_seconds` is past the threshold
 (queued the whole time, never once dispatched to a worker -- Forward's `longest_running_time_seconds` is always 0 for this case, since it only measures time
-actually running, so a threshold on it alone would never catch an orphaned queued job).
+actually running, so a threshold on it alone would never catch an orphaned queued job). A row that is running while Forward reports 0 running time (seen on
+advanced reachability jobs) is judged by its `duration_seconds`.
 
 ## Next actions
 

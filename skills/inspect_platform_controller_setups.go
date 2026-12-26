@@ -6,10 +6,10 @@ import (
 	"sort"
 	"sync"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const maxControllerSetupNetworks = 200
@@ -17,13 +17,13 @@ const maxControllerSetupNetworks = 200
 // platformControllerSetups lists the controller-managed setups of EVERY network and workspace the login can see, or of one when network_id is given, in the shape inspect-collection view config uses (controllerSetupRows):
 // the controllers and managed devices with type, host, port, jump server and the stored login ids (never a value), and the last saved connectivity test. It adds the network each setup belongs to, so what is already
 // configured can be reused before anyone proposes a new setup. Networks are read a few at a time.
-func platformControllerSetups(ctx context.Context, s *fwd.Session, networkID string) ([]any, []string, error) {
+func platformControllerSetups(ctx context.Context, s session.Session, networkID string) ([]any, []string, error) {
 	nets, err := s.Networks(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
 	if networkID != "" {
-		var one []forward.Network
+		var one []domain.Network
 		for _, n := range nets {
 			if string(n.ID) == networkID {
 				one = append(one, n)
@@ -46,11 +46,11 @@ func platformControllerSetups(ctx context.Context, s *fwd.Session, networkID str
 	sem := make(chan struct{}, 6)
 	for i, n := range nets {
 		wg.Add(1)
-		go func(i int, n forward.Network) {
+		go func(i int, n domain.Network) {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			setups, _, e := s.Client.ControllerManagedSetups.ListWithTestResults(ctx, string(n.ID))
+			setups, _, e := s.API().ControllerManagedSetups.ListWithTestResults(ctx, string(n.ID))
 			if e != nil {
 				res[i].err = e
 				return

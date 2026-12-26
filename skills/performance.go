@@ -7,10 +7,10 @@ import (
 	"sort"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const performanceName = "inspect-performance"
@@ -43,7 +43,7 @@ var (
 // inspectPerformance reads device and interface health. The rule that shapes it is "absence is not health": Forward answers an
 // empty list both when everything is fine and when performance was never collected, so an empty answer is checked against the
 // raw samples, and reported as unknown when there are none.
-func inspectPerformance(ctx context.Context, s *fwd.Session, raw json.RawMessage) (result.Result, error) {
+func inspectPerformance(ctx context.Context, s session.Session, raw json.RawMessage) (result.Result, error) {
 	var in performanceInput
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return result.Result{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
@@ -72,8 +72,8 @@ func inspectPerformance(ctx context.Context, s *fwd.Session, raw json.RawMessage
 	return r, err
 }
 
-func performanceView(ctx context.Context, s *fwd.Session, in performanceInput, cx result.Context) (result.Result, error) {
-	q := forward.MetricQuery{Days: in.Days, Device: in.Device, Interface: in.Interface, Type: in.Metric, Direction: in.Direction}
+func performanceView(ctx context.Context, s session.Session, in performanceInput, cx result.Context) (result.Result, error) {
+	q := domain.MetricQuery{Days: in.Days, Device: in.Device, Interface: in.Interface, Type: in.Metric, Direction: in.Direction}
 	switch in.View {
 	case "unhealthy_devices":
 		return unhealthyDevices(ctx, s, in, q, cx)
@@ -104,7 +104,7 @@ func perfBadMetric(in performanceInput, cx result.Context, iface bool) (result.R
 
 // noPerformanceData says no samples came back and, as far as the API shows, why: whether the organization's performance_data feature
 // is on and what SNMP collection reports for the network's sources. It never says "not configured" from a failed read.
-func noPerformanceData(ctx context.Context, s *fwd.Session, networkID, what string, cx result.Context, days int) (result.Result, error) {
+func noPerformanceData(ctx context.Context, s session.Session, networkID, what string, cx result.Context, days int) (result.Result, error) {
 	limits := []string{fmt.Sprintf("no samples in the last %d day(s); an empty answer is not health", days)}
 	limits = append(limits, performanceCollectionLimits(ctx, s, networkID)...)
 	return result.NewUnknown(performanceName, "No performance samples were returned for "+what, cx, limits,
@@ -113,7 +113,7 @@ func noPerformanceData(ctx context.Context, s *fwd.Session, networkID, what stri
 
 // performanceCollectionLimits reads the two things that decide whether performance data can exist: the organization's performance_data
 // property and the SNMP collection status of the network's sources.
-func performanceCollectionLimits(ctx context.Context, s *fwd.Session, networkID string) []string {
+func performanceCollectionLimits(ctx context.Context, s session.Session, networkID string) []string {
 	var out []string
 	if props, err := s.EffectiveOrgConfig(ctx); err != nil {
 		out = append(out, "whether the performance_data feature is on could not be read ("+err.Error()+")")
@@ -143,7 +143,7 @@ func performanceCollectionLimits(ctx context.Context, s *fwd.Session, networkID 
 	return out
 }
 
-func deviceNow(ctx context.Context, s *fwd.Session, in performanceInput, q forward.MetricQuery, cx result.Context) (result.Result, error) {
+func deviceNow(ctx context.Context, s session.Session, in performanceInput, q domain.MetricQuery, cx result.Context) (result.Result, error) {
 	if r, bad := perfBadMetric(in, cx, false); bad {
 		return r, nil
 	}
@@ -168,7 +168,7 @@ func deviceNow(ctx context.Context, s *fwd.Session, in performanceInput, q forwa
 	return perfOK(finding, detail, nil, omitted, cx), nil
 }
 
-func interfaceNow(ctx context.Context, s *fwd.Session, in performanceInput, q forward.MetricQuery, cx result.Context) (result.Result, error) {
+func interfaceNow(ctx context.Context, s session.Session, in performanceInput, q domain.MetricQuery, cx result.Context) (result.Result, error) {
 	if r, bad := perfBadMetric(in, cx, true); bad {
 		return r, nil
 	}
@@ -203,14 +203,14 @@ func interfaceNow(ctx context.Context, s *fwd.Session, in performanceInput, q fo
 }
 
 // unhealthyDevices reports Forward's own unhealthy-device verdict, but only trusts an EMPTY one when raw samples exist.
-func unhealthyDevices(ctx context.Context, s *fwd.Session, in performanceInput, q forward.MetricQuery, cx result.Context) (result.Result, error) {
+func unhealthyDevices(ctx context.Context, s session.Session, in performanceInput, q domain.MetricQuery, cx result.Context) (result.Result, error) {
 	doc, err := s.UnhealthyDevices(ctx, in.NetworkID, q)
 	if err != nil {
 		return result.Result{}, err
 	}
 	items := unhealthyItems(doc, "devices")
 	if len(items) == 0 {
-		samples, serr := s.DeviceMetrics(ctx, in.NetworkID, forward.MetricQuery{Type: "CPU", Days: in.Days})
+		samples, serr := s.DeviceMetrics(ctx, in.NetworkID, domain.MetricQuery{Type: "CPU", Days: in.Days})
 		if serr != nil {
 			return result.Result{}, serr
 		}
@@ -224,7 +224,7 @@ func unhealthyDevices(ctx context.Context, s *fwd.Session, in performanceInput, 
 	return resultOf(fmt.Sprintf("%d unhealthy device(s)", len(items)), map[string]any{"unhealthy": len(items), "days": in.Days, "devices": win}, nil, omitted, cx, result.Failed), nil
 }
 
-func unhealthyInterfaces(ctx context.Context, s *fwd.Session, in performanceInput, q forward.MetricQuery, cx result.Context) (result.Result, error) {
+func unhealthyInterfaces(ctx context.Context, s session.Session, in performanceInput, q domain.MetricQuery, cx result.Context) (result.Result, error) {
 	if in.Device == "" {
 		return result.NewError(performanceName, "unhealthy_interfaces needs device: Forward answers it per device and has no network-wide form. For the worst interfaces across the network use view interfaces with metric PACKET_LOSS, ERROR or UTILIZATION; for the devices to ask about use unhealthy_devices", cx), nil
 	}
@@ -240,7 +240,7 @@ func unhealthyInterfaces(ctx context.Context, s *fwd.Session, in performanceInpu
 	return resultOf(fmt.Sprintf("%d unhealthy interface(s) on %s", len(items), in.Device), map[string]any{"device": in.Device, "unhealthy": len(items), "interfaces": win}, nil, omitted, cx, result.Failed), nil
 }
 
-func deviceHistory(ctx context.Context, s *fwd.Session, in performanceInput, q forward.MetricQuery, cx result.Context) (result.Result, error) {
+func deviceHistory(ctx context.Context, s session.Session, in performanceInput, q domain.MetricQuery, cx result.Context) (result.Result, error) {
 	if r, bad := perfBadMetric(in, cx, false); bad {
 		return r, nil
 	}
@@ -251,14 +251,14 @@ func deviceHistory(ctx context.Context, s *fwd.Session, in performanceInput, q f
 	if err != nil {
 		return result.Result{}, err
 	}
-	var pts []forward.MetricDataPoint
+	var pts []domain.MetricDataPoint
 	for _, h := range hs {
 		pts = append(pts, h.Data...)
 	}
 	return historyResult(ctx, s, pts, in, "device "+in.Device, cx)
 }
 
-func interfaceHistory(ctx context.Context, s *fwd.Session, in performanceInput, q forward.MetricQuery, cx result.Context) (result.Result, error) {
+func interfaceHistory(ctx context.Context, s session.Session, in performanceInput, q domain.MetricQuery, cx result.Context) (result.Result, error) {
 	if r, bad := perfBadMetric(in, cx, true); bad {
 		return r, nil
 	}
@@ -269,18 +269,18 @@ func interfaceHistory(ctx context.Context, s *fwd.Session, in performanceInput, 
 	if dir == "" {
 		dir = "INGRESS"
 	}
-	hs, err := s.InterfaceHistory(ctx, in.NetworkID, q, []forward.InterfaceWithDirection{{DeviceName: in.Device, InterfaceName: in.Interface, Direction: dir}})
+	hs, err := s.InterfaceHistory(ctx, in.NetworkID, q, []domain.InterfaceWithDirection{{DeviceName: in.Device, InterfaceName: in.Interface, Direction: dir}})
 	if err != nil {
 		return result.Result{}, err
 	}
-	var pts []forward.MetricDataPoint
+	var pts []domain.MetricDataPoint
 	for _, h := range hs {
 		pts = append(pts, h.Data...)
 	}
 	return historyResult(ctx, s, pts, in, in.Device+" "+in.Interface+" "+dir, cx)
 }
 
-func historyResult(ctx context.Context, s *fwd.Session, pts []forward.MetricDataPoint, in performanceInput, what string, cx result.Context) (result.Result, error) {
+func historyResult(ctx context.Context, s session.Session, pts []domain.MetricDataPoint, in performanceInput, what string, cx result.Context) (result.Result, error) {
 	if len(pts) == 0 {
 		return noPerformanceData(ctx, s, in.NetworkID, what, cx, in.Days)
 	}
@@ -347,7 +347,7 @@ func unhealthyItems(doc []byte, key string) []map[string]any {
 
 func clipRaw(r json.RawMessage) string { return oneLineNote(string(r)) }
 
-func filterDevices(ms []forward.DeviceMetric, device string) []forward.DeviceMetric {
+func filterDevices(ms []domain.DeviceMetric, device string) []domain.DeviceMetric {
 	kept := ms[:0:0]
 	for _, m := range ms {
 		if m.DeviceName == device {
@@ -374,13 +374,13 @@ func maxF(a, b float64) float64 {
 }
 
 // deviceBoth answers view devices without a metric: the busiest devices by CPU and by memory, in one result.
-func deviceBoth(ctx context.Context, s *fwd.Session, in performanceInput, cx result.Context) (result.Result, error) {
+func deviceBoth(ctx context.Context, s session.Session, in performanceInput, cx result.Context) (result.Result, error) {
 	detail := map[string]any{"days": in.Days}
 	var limits []string
 	var parts []string
 	for _, m := range []string{"CPU", "MEMORY"} {
 		in.Metric = m
-		r, err := deviceNow(ctx, s, in, forward.MetricQuery{Days: in.Days, Device: in.Device, Type: m}, cx)
+		r, err := deviceNow(ctx, s, in, domain.MetricQuery{Days: in.Days, Device: in.Device, Type: m}, cx)
 		if err != nil {
 			return result.Result{}, err
 		}
@@ -414,8 +414,8 @@ func deviceBoth(ctx context.Context, s *fwd.Session, in performanceInput, cx res
 // performanceReadinessLimits says what stops Forward polling a network over SNMP, from the network's performance setting, its SNMP credentials and its classic devices (Forward's source, Preview routes, not confirmed live): the setting
 // must be enabled, an SNMP credential must exist, and a device needs collection on and SNMP collection on. Those are necessary, not sufficient: the device's vendor OS must be known and a collector must serve it (the device's own, else the
 // network's default collector), and neither is checked here.
-func performanceReadinessLimits(ctx context.Context, s *fwd.Session, networkID string) []string {
-	r, _, err := s.Client.Performance.Readiness(ctx, networkID)
+func performanceReadinessLimits(ctx context.Context, s session.Session, networkID string) []string {
+	r, _, err := s.PerformanceReadiness(ctx, networkID)
 	if err != nil || r == nil {
 		why := "no answer"
 		if err != nil {

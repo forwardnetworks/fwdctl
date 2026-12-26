@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
+	"github.com/forwardnetworks/fwdctl/session"
 	"io"
 	"mime"
 	"net/http"
@@ -17,14 +17,11 @@ import (
 	"sync"
 	"time"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/ports"
 )
 
-// ErrGuardRefused is the error a guard (Config.ReadOnly or Config.AllowNetworks) returns for a request it stops before it leaves the process.
-var ErrGuardRefused = errors.New("refused by this session's guard")
-
 // permanent is appended to every guard refusal so the SDK does not retry it (a refusal is not transient); it prints as nothing.
-var permanent = quietErr{forward.ErrPermanent}
+var permanent = quietErr{ports.ErrPermanent}
 
 type quietErr struct{ err error }
 
@@ -41,6 +38,7 @@ type readOnlyGuard struct{ next http.RoundTripper }
 func (t readOnlyGuard) RoundTrip(r *http.Request) (*http.Response, error) {
 	switch r.Method {
 	case http.MethodPut, http.MethodPatch, http.MethodDelete:
+		session.NoteNotSent(r.Context(), r.Method, r.URL.Path)
 		return nil, fmt.Errorf("%w: this session is read-only (FWDCTL_READONLY); %s %s was not sent%w", ErrGuardRefused, r.Method, r.URL.Path, permanent)
 	}
 	return t.next.RoundTrip(r)
@@ -80,6 +78,7 @@ func (g *networkGuard) list() string {
 }
 
 func (g *networkGuard) refuse(r *http.Request, why string) error {
+	session.NoteNotSent(r.Context(), r.Method, r.URL.Path)
 	return fmt.Errorf("%w: %s; this session may reach only networks %s (FWDCTL_ALLOW_NETWORKS), so %s %s was not sent%w", ErrGuardRefused, why, g.list(), r.Method, r.URL.Path, permanent)
 }
 
@@ -183,6 +182,7 @@ func (g *networkGuard) RoundTrip(r *http.Request) (*http.Response, error) {
 			b, err := io.ReadAll(r.Body)
 			_ = r.Body.Close()
 			if err != nil {
+				session.NoteNotSent(r.Context(), r.Method, r.URL.Path)
 				return nil, err
 			}
 			r.Body = io.NopCloser(bytes.NewReader(b))
@@ -234,20 +234,6 @@ func streamable(contentType string) bool {
 func validQuery(raw string) bool {
 	_, err := url.ParseQuery(raw)
 	return err == nil
-}
-
-// IDKind says whether a parameter or JSON key names network ids or snapshot ids: any name ending in networkId(s) or snapshotId(s), in any case and
-// with or without _ or - (networkId, targetNetworkId, network_ids, baseSnapshotId, targetBaseSnapshotId, snapshotIds), and the diff spellings
-// snapshotAId and snapshotBId. Other keys hold no id the guard has to check.
-func IDKind(key string) string {
-	k := strings.NewReplacer("_", "", "-", "").Replace(strings.ToLower(key))
-	switch {
-	case strings.HasSuffix(k, "networkid"), strings.HasSuffix(k, "networkids"):
-		return "network"
-	case strings.HasSuffix(k, "snapshotid"), strings.HasSuffix(k, "snapshotids"), k == "snapshotaid", k == "snapshotbid":
-		return "snapshot"
-	}
-	return ""
 }
 
 // idAllowed checks one value of a key idKind names.
@@ -356,7 +342,7 @@ func (g *networkGuard) load(ctx context.Context) {
 	found := map[string]string{}
 	yes := true
 	for net := range g.allowed {
-		if l, _, err := g.sess.Client.Snapshots.List(ctx, net, forward.SnapshotListOptions{IncludeArchived: &yes, IncludePredicted: &yes}); err == nil {
+		if l, _, err := g.sess.Client.Snapshots.List(ctx, net, ports.SnapshotListOptions{IncludeArchived: &yes, IncludePredicted: &yes}); err == nil {
 			for _, sn := range l {
 				found[sn.ID.String()] = net
 			}

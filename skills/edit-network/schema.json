@@ -23,8 +23,8 @@
         "cluster": "a device cluster",
         "tag": "a device tag definition",
         "collector": "attach a registered collector to the network",
-        "threat_exposure": "EXPERIMENTAL: a threat exposure definition by name: create, update, delete, evaluate (start an analysis on a snapshot); enabled by the org property THREAT_EXPOSURE",
-        "asset_criticality": "EXPERIMENTAL: assign or remove the criticality of named assets (what a threat exposure definition selects its critical assets by)"
+        "threat_exposure": "EXPERIMENTAL: a threat exposure definition by name: create, update, delete, evaluate (start an analysis on a snapshot); enabled by the org property THREAT_EXPOSURE. create: name and definition {\"exposure_points\": [{\"exposure_point\": \"internet\", \"level\": \"CRITICAL\"}], \"max_duration_seconds\": 600, \"criticalities\": [\"BUSINESS_CRITICAL\"]} (exposure_point is an interface alias name, case-sensitive); evaluate: name and definition {\"snapshot_id\": \"S\"}",
+        "asset_criticality": "EXPERIMENTAL: assign or remove the criticality of named assets (what a threat exposure definition selects its critical assets by); assign definition {\"names\": [\"asset-a\"], \"level\": \"BUSINESS_CRITICAL\"} (level BUSINESS_CRITICAL, CRITICAL_INFRA or CROWN_JEWEL); delete definition {\"names\": [...]}"
       }
     },
     "action": {

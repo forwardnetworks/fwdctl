@@ -9,10 +9,10 @@ import (
 	"strings"
 	"time"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const collectionStatusName = collectionName
@@ -43,7 +43,7 @@ func parseTaskTime(v string) (time.Time, bool) {
 // inspectCollectionStatus says where collection stands NOW: running or not, how the last tasks ended, which collector serves the
 // network and whether it is connected, and which devices failed. It complements investigate-collection-failure, which explains
 // why a finished snapshot is missing devices.
-func inspectCollectionStatus(ctx context.Context, s *fwd.Session, raw json.RawMessage) (result.Result, error) {
+func inspectCollectionStatus(ctx context.Context, s session.Session, raw json.RawMessage) (result.Result, error) {
 	var in collectionStatusInput
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return result.Result{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
@@ -184,7 +184,7 @@ func inspectCollectionStatus(ctx context.Context, s *fwd.Session, raw json.RawMe
 
 	// Which kind of snapshot is the newest decides what silence means: an IMPORT or REPROCESS snapshot was never collected by Forward.
 	origin, originID := "", ""
-	var newest *forward.Snapshot
+	var newest *domain.Snapshot
 	if sn, err := s.NewestSnapshot(ctx, in.NetworkID); err != nil {
 		limits = append(limits, "the newest snapshot could not be read, so whether Forward collected it is unknown: "+err.Error())
 	} else if sn != nil {
@@ -198,7 +198,7 @@ func inspectCollectionStatus(ctx context.Context, s *fwd.Session, raw json.RawMe
 	// Cloud account coverage is part of the verdict whether or not a recent task is in Forward's window: a network can end every collector task well and still have collected only
 	// some of its cloud accounts. Read only for a network that has cloud setups.
 	var coverage map[string]any
-	if newest != nil && fwd.IsReady(newest) && origin == "collection" {
+	if newest != nil && session.IsReady(newest) && origin == "collection" {
 		cov, note := cloudCoverage(ctx, s, in.NetworkID, string(newest.ID))
 		if note != "" {
 			limits = append(limits, note)
@@ -214,7 +214,7 @@ func inspectCollectionStatus(ctx context.Context, s *fwd.Session, raw json.RawMe
 	}
 	// No recent collector task (Forward lists only the organization's newest ones): fall back to what the newest collected snapshot recorded, which is how a collection a few
 	// days old is still judged. It is the snapshot's own result, not a current task, and says so.
-	if len(tasks) == 0 && terr == nil && origin == "collection" && newest != nil && fwd.IsReady(newest) {
+	if len(tasks) == 0 && terr == nil && origin == "collection" && newest != nil && session.IsReady(newest) {
 		if m, merr := s.SnapshotMetrics(ctx, string(newest.ID)); merr != nil {
 			limits = append(limits, "the newest snapshot's collection counts could not be read: "+merr.Error())
 		} else {
@@ -272,7 +272,7 @@ func inspectCollectionStatus(ctx context.Context, s *fwd.Session, raw json.RawMe
 
 // snapshotOrigin reads how a snapshot came to exist from the trigger inspect-snapshots shows in its kind: "import", "reprocess",
 // "collection", or "unknown" when Forward reports no trigger (or one this skill does not know).
-func snapshotOrigin(sn forward.Snapshot) string {
+func snapshotOrigin(sn domain.Snapshot) string {
 	switch strings.ToUpper(sn.ProcessingTrigger) {
 	case "IMPORT":
 		return "import"
@@ -284,8 +284,8 @@ func snapshotOrigin(sn forward.Snapshot) string {
 	return "unknown"
 }
 
-func lastFinished(tasks []forward.CollectorTask) *forward.CollectorTask {
-	var best *forward.CollectorTask
+func lastFinished(tasks []domain.CollectorTask) *domain.CollectorTask {
+	var best *domain.CollectorTask
 	for i := range tasks {
 		if tasks[i].FinishedAt == "" {
 			continue
@@ -349,8 +349,8 @@ select { collected: account.collected, setup: account.cloudSetupId }`
 
 // cloudCoverage reads how many of a network's cloud accounts a snapshot collected, rolled up by cloud setup (the setup's own name: the NQE cloudSetupId is the setup name). It asks Forward
 // for the cloud setups first, a cheap read, and runs the NQE only when there are some, so a network with none pays nothing. It returns nil and a limit when it cannot read.
-func cloudCoverage(ctx context.Context, s *fwd.Session, networkID, snapshotID string) (map[string]any, string) {
-	setups, _, err := s.Client.CloudAccounts.List(ctx, networkID)
+func cloudCoverage(ctx context.Context, s session.Session, networkID, snapshotID string) (map[string]any, string) {
+	setups, _, err := s.API().CloudAccounts.List(ctx, networkID)
 	if err != nil {
 		return nil, "cloud setups could not be listed, so cloud account coverage was not checked: " + err.Error()
 	}

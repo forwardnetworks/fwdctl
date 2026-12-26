@@ -6,31 +6,31 @@ import (
 	"fmt"
 	"sort"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const maxNativeDiffDevices = 25
 
 // nativeDiffs reads Forward's own diff tables for two snapshots, as the GUI's Compare shows them: ARP, MAC and NAT (a count and the devices that changed with their per-type counts), L3 routing (the summary and the changed devices, and with device that device's
 // routing diff), the vulnerability diff and the routing-loop diff. Each read stands alone: one that cannot be read (a permission, a licence facet, an organization property) is named in the limits and the others still count. changed lists the tables that differ.
-func nativeDiffs(ctx context.Context, s *fwd.Session, before, after, device string) (detail map[string]any, limits []string, changed []string) {
+func nativeDiffs(ctx context.Context, s session.Session, before, after, device string) (detail map[string]any, limits []string, changed []string) {
 	detail = map[string]any{}
-	d := s.Client.Diffs
+	d := s.API().Diffs
 	unread := func(what, needs string, err error) {
 		limits = append(limits, fmt.Sprintf("the %s diff could not be read (%v); it needs %s", what, err, needs))
 	}
 	type family struct {
 		key, label, needs string
-		kind              forward.DiffKind
-		list              func() ([]forward.DeviceDiffSummary, error)
+		kind              domain.DiffKind
+		list              func() ([]domain.DeviceDiffSummary, error)
 	}
 	families := []family{
-		{"arp", "ARP", "VIEW_ARP_DIFFS", "arp", func() ([]forward.DeviceDiffSummary, error) { l, _, e := d.ARPDevices(ctx, before, after); return l, e }},
-		{"mac", "MAC", "VIEW_MAC_DIFFS", "mac", func() ([]forward.DeviceDiffSummary, error) { l, _, e := d.MACDevices(ctx, before, after); return l, e }},
-		{"nat", "NAT", "VIEW_NAT_DIFFS", "nat", func() ([]forward.DeviceDiffSummary, error) { l, _, e := d.NATDevices(ctx, before, after); return l, e }},
+		{"arp", "ARP", "VIEW_ARP_DIFFS", "arp", func() ([]domain.DeviceDiffSummary, error) { l, _, e := d.ARPDevices(ctx, before, after); return l, e }},
+		{"mac", "MAC", "VIEW_MAC_DIFFS", "mac", func() ([]domain.DeviceDiffSummary, error) { l, _, e := d.MACDevices(ctx, before, after); return l, e }},
+		{"nat", "NAT", "VIEW_NAT_DIFFS", "nat", func() ([]domain.DeviceDiffSummary, error) { l, _, e := d.NATDevices(ctx, before, after); return l, e }},
 	}
 	for _, f := range families {
 		c, _, err := d.Count(ctx, before, after, f.kind)
@@ -104,7 +104,7 @@ func nativeDiffs(ctx context.Context, s *fwd.Session, before, after, device stri
 }
 
 // diffDevices lists the changed devices, the most changed first, capped, with their per-type counts.
-func diffDevices(devs []forward.DeviceDiffSummary) []map[string]any {
+func diffDevices(devs []domain.DeviceDiffSummary) []map[string]any {
 	sort.SliceStable(devs, func(i, j int) bool { return changedTotal(devs[i]) > changedTotal(devs[j]) })
 	shown, _ := result.CapRow(devs, maxNativeDiffDevices)
 	out := make([]map[string]any, 0, len(shown))
@@ -114,6 +114,6 @@ func diffDevices(devs []forward.DeviceDiffSummary) []map[string]any {
 	return out
 }
 
-func changedTotal(d forward.DeviceDiffSummary) int {
+func changedTotal(d domain.DeviceDiffSummary) int {
 	return d.Stats["ADDED"] + d.Stats["DELETED"] + d.Stats["MODIFIED"]
 }

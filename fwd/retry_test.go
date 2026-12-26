@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/ports"
 )
 
 // A write whose connection could not be obtained (dial error, TLS handshake timeout) sent nothing, so the session repeats it; before
@@ -31,5 +31,5 @@ func TestSessionRetriesAWriteThatNeverGotAConnection(t *testing.T) {
 	if got := dials.Load(); got != retryAttempts {
 		t.Fatalf("a PATCH/POST that never obtained a connection is retried: %d dials, want %d", got, retryAttempts)
 	}
-	_ = forward.ErrRateLimited
+	_ = ports.ErrRateLimited
 }

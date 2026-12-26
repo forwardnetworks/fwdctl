@@ -5,15 +5,16 @@ import (
 	"fmt"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/model"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // planDecorator creates, changes or deletes an NQE decorator, or enables or disables one (Forward's own fwd-... decorators can only be enabled or
 // disabled). A decorator's query and columns are checked offline before anything is sent, since Forward saves a bad decorator without
 // complaint and reports it only when it decorates. Delete needs the decorator's name as confirm and is not reversible.
-func planDecorator(ctx context.Context, s *fwd.Session, in editPlatformInput) (*networkPlan, error) {
+func planDecorator(ctx context.Context, s session.Session, in editPlatformInput) (*networkPlan, error) {
 	var def struct {
 		Name              string   `json:"name"`
 		Type              string   `json:"type"`
@@ -38,21 +39,21 @@ func planDecorator(ctx context.Context, s *fwd.Session, in editPlatformInput) (*
 	if name == "" {
 		return nil, fmt.Errorf("%w: name (the decorator) is required", ErrInvalidInput)
 	}
-	cur, _, err := s.Client.Decorators.Get(ctx, name)
+	cur, _, err := s.DecoratorsGet(ctx, name)
 	if err != nil {
 		return nil, err
 	}
-	verify := func(want func(*forward.Decorator) bool) func(context.Context) (bool, any, error) {
+	verify := func(want func(*domain.Decorator) bool) func(context.Context) (bool, any, error) {
 		return func(ctx context.Context) (bool, any, error) {
-			d, _, err := s.Client.Decorators.Get(ctx, name)
+			d, _, err := s.DecoratorsGet(ctx, name)
 			if err != nil || d == nil {
 				return false, nil, err
 			}
-			g, _ := fwd.Generic(*d)
+			g, _ := model.Generic(*d)
 			return want(d), g, nil
 		}
 	}
-	checkCols := func(typ forward.DecoratorEntityType, queryID string, meta []string, device, iface, ip, host, mac string) ([]string, error) {
+	checkCols := func(typ domain.DecoratorEntityType, queryID string, meta []string, device, iface, ip, host, mac string) ([]string, error) {
 		problems, note := checkDecoratorQuery(ctx, s, typ, queryID, decoratorColumns(typ, device, iface, ip, host, mac, meta))
 		if len(problems) > 0 {
 			return nil, fmt.Errorf("%w: the decorator would be saved but Forward would report it INVALID_DECORATOR or INVALID_QUERY on every entity: %s", ErrInvalidInput, strings.Join(problems, "; "))
@@ -70,13 +71,13 @@ func planDecorator(ctx context.Context, s *fwd.Session, in editPlatformInput) (*
 		if systemManagedDecorator(name) {
 			return nil, fmt.Errorf("%w: names starting fwd- are Forward's own decorators", ErrInvalidInput)
 		}
-		typ := forward.DecoratorEntityType(strings.ToUpper(strings.TrimSpace(def.Type)))
+		typ := domain.DecoratorEntityType(strings.ToUpper(strings.TrimSpace(def.Type)))
 		switch typ {
-		case forward.DecoratorEntityDevice, forward.DecoratorEntityInterface, forward.DecoratorEntityHost, forward.DecoratorEntityPath, forward.DecoratorEntityPathDevice, forward.DecoratorEntityPathInterface:
+		case domain.DecoratorEntityDevice, domain.DecoratorEntityInterface, domain.DecoratorEntityHost, domain.DecoratorEntityPath, domain.DecoratorEntityPathDevice, domain.DecoratorEntityPathInterface:
 		default:
 			return nil, fmt.Errorf("%w: type is DEVICE, INTERFACE, HOST, PATH, PATH_DEVICE or PATH_INTERFACE", ErrInvalidInput)
 		}
-		need := map[forward.DecoratorEntityType][]string{forward.DecoratorEntityDevice: {def.DeviceColName}, forward.DecoratorEntityInterface: {def.DeviceColName, def.InterfaceColName}, forward.DecoratorEntityHost: {def.IPAddressColName}}[typ]
+		need := map[domain.DecoratorEntityType][]string{domain.DecoratorEntityDevice: {def.DeviceColName}, domain.DecoratorEntityInterface: {def.DeviceColName, def.InterfaceColName}, domain.DecoratorEntityHost: {def.IPAddressColName}}[typ]
 		for _, n := range need {
 			if n == "" {
 				return nil, fmt.Errorf("%w: a %s decorator needs its join columns (DEVICE: deviceColName; INTERFACE: deviceColName and interfaceColName; HOST: ipAddressColName)", ErrInvalidInput, typ)
@@ -93,17 +94,17 @@ func planDecorator(ctx context.Context, s *fwd.Session, in editPlatformInput) (*
 		if meta == nil {
 			meta = []string{} // all columns
 		}
-		put := forward.DecoratorPut{Type: typ, Name: name, Description: def.Description, QueryID: def.QueryID, MetadataColNames: &meta, Enabled: def.Enabled,
+		put := domain.DecoratorPut{Type: typ, Name: name, Description: def.Description, QueryID: def.QueryID, MetadataColNames: &meta, Enabled: def.Enabled,
 			DeviceColName: def.DeviceColName, InterfaceColName: def.InterfaceColName, IPAddressColName: def.IPAddressColName, HostColName: def.HostColName,
 			MACAddressColName: def.MACAddressColName, HopIndexColName: def.HopIndexColName, DirectionColName: def.DirectionColName}
 		return &networkPlan{target: fmt.Sprintf("create %s decorator %q on query %s", typ, name, def.QueryID), action: "create_decorator", after: put, reversible: true,
 			undo:   "action delete with confirm set to its name, or disable it (action disable) to keep it",
 			limits: append(limits, "a new decorator is created disabled unless enabled is given", "enabled decides whether the Forward views use it: the UI asks only for enabled decorators of the entity type, so a disabled one is stored but never computed by page loads; an API decorate call that names it runs it anyway (only Forward's own fwd- decorators are skipped there when disabled)", "cost and scope: a device, host or interface decorator's query runs once for the WHOLE snapshot (not per device or per page); Forward indexes the result and reuses it on every page, and rebuilds it for a new snapshot, a new commit of the query, or a change to the decorator's columns; Forward gives the query 5 minutes. A large result is held whole: size it first with `fwdctl nqe run --query-id <id> --network <n> --limit 1 --meta -` (the meta's total is the row count) and narrow the query to the rows that matter", "metadataColNames empty (or left out) means every column of the query's rows is shown"),
 			do: func(ctx context.Context) error {
-				_, _, err := s.Client.Decorators.Put(ctx, name, put)
+				_, _, err := s.API().Decorators.Put(ctx, name, put)
 				return err
 			},
-			verify: verify(func(d *forward.Decorator) bool { return d.QueryID == def.QueryID })}, nil
+			verify: verify(func(d *domain.Decorator) bool { return d.QueryID == def.QueryID })}, nil
 	case "update":
 		if cur == nil {
 			return nil, nil
@@ -124,21 +125,21 @@ func planDecorator(ctx context.Context, s *fwd.Session, in editPlatformInput) (*
 		if err != nil {
 			return nil, err
 		}
-		put := forward.DecoratorPut{Type: cur.Type, Description: def.Description, QueryID: def.QueryID, Enabled: def.Enabled, DeviceColName: def.DeviceColName,
+		put := domain.DecoratorPut{Type: cur.Type, Description: def.Description, QueryID: def.QueryID, Enabled: def.Enabled, DeviceColName: def.DeviceColName,
 			InterfaceColName: def.InterfaceColName, IPAddressColName: def.IPAddressColName, HostColName: def.HostColName, MACAddressColName: def.MACAddressColName,
 			HopIndexColName: def.HopIndexColName, DirectionColName: def.DirectionColName}
 		if def.MetadataColNames != nil {
 			put.MetadataColNames = &def.MetadataColNames
 		}
-		before, _ := fwd.Generic(*cur)
+		before, _ := model.Generic(*cur)
 		return &networkPlan{target: fmt.Sprintf("change decorator %q", cur.Name), action: "update_decorator", before: before, after: put, reversible: true,
 			undo:   "update again with the before values",
 			limits: append(limits, "only the fields given change; the description and a host decorator's optional columns cannot be cleared here, only set to another value", "cost and scope: a device, host or interface decorator's query runs once for the WHOLE snapshot (not per device or per page); Forward indexes the result and reuses it on every page, and rebuilds it for a new snapshot, a new commit of the query, or a change to the decorator's columns; Forward gives the query 5 minutes. A large result is held whole: size it first with `fwdctl nqe run --query-id <id> --network <n> --limit 1 --meta -` (the meta's total is the row count) and narrow the query to the rows that matter", "to remove one: action delete (confirm = its name), or disable it to keep the definition"),
 			do: func(ctx context.Context) error {
-				_, _, err := s.Client.Decorators.Put(ctx, cur.Name, put)
+				_, _, err := s.API().Decorators.Put(ctx, cur.Name, put)
 				return err
 			},
-			verify: verify(func(d *forward.Decorator) bool { return def.QueryID == "" || d.QueryID == def.QueryID })}, nil
+			verify: verify(func(d *domain.Decorator) bool { return def.QueryID == "" || d.QueryID == def.QueryID })}, nil
 	case "enable", "disable":
 		if cur == nil {
 			return nil, fmt.Errorf("%w: no decorator named %q (inspect-platform area decorators lists them)", ErrInvalidInput, name)
@@ -156,13 +157,13 @@ func planDecorator(ctx context.Context, s *fwd.Session, in editPlatformInput) (*
 			reversible: true, undo: "the opposite action", limits: lim,
 			do: func(ctx context.Context) error {
 				if managed {
-					_, err := s.Client.Decorators.SetManagedEnabled(ctx, cur.Name, on)
+					_, err := s.API().Decorators.SetManagedEnabled(ctx, cur.Name, on)
 					return err
 				}
-				_, _, err := s.Client.Decorators.Put(ctx, cur.Name, forward.DecoratorPut{Type: cur.Type, Enabled: &on})
+				_, _, err := s.API().Decorators.Put(ctx, cur.Name, domain.DecoratorPut{Type: cur.Type, Enabled: &on})
 				return err
 			},
-			verify: verify(func(d *forward.Decorator) bool { return d.Enabled == on })}, nil
+			verify: verify(func(d *domain.Decorator) bool { return d.Enabled == on })}, nil
 	case "delete":
 		if cur == nil {
 			return nil, nil
@@ -170,7 +171,7 @@ func planDecorator(ctx context.Context, s *fwd.Session, in editPlatformInput) (*
 		if cur.SystemManaged || systemManagedDecorator(cur.Name) {
 			return nil, fmt.Errorf("%w: %s is one of Forward's own decorators: it cannot be deleted, only disabled (action disable)", ErrInvalidInput, cur.Name)
 		}
-		before, _ := fwd.Generic(*cur)
+		before, _ := model.Generic(*cur)
 		state := "disabled"
 		if cur.Enabled {
 			state = "enabled"
@@ -180,11 +181,11 @@ func planDecorator(ctx context.Context, s *fwd.Session, in editPlatformInput) (*
 			limits: []string{"the decorator's columns disappear from Forward's device, host, interface or path views for every user of the organization, on every network",
 				"disable (action disable) keeps the definition and stops the views from using it, if the aim is only to stop it showing or costing"},
 			do: func(ctx context.Context) error {
-				_, err := s.Client.Decorators.Delete(ctx, cur.Name)
+				_, err := s.API().Decorators.Delete(ctx, cur.Name)
 				return err
 			},
 			verify: func(ctx context.Context) (bool, any, error) {
-				d, _, err := s.Client.Decorators.Get(ctx, cur.Name)
+				d, _, err := s.DecoratorsGet(ctx, cur.Name)
 				return err == nil && d == nil, nil, err
 			}}, nil
 	}

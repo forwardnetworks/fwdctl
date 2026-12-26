@@ -122,6 +122,7 @@
     },
     "run": {
       "type": "boolean",
+      "description": "after staging, commit the change set and start a prediction. Without apply nothing starts: the plan says a prediction would",
       "default": false
     },
     "apply": {
@@ -130,7 +131,7 @@
     },
     "firewall_rules": {
       "type": "array",
-      "description": "firewall rule changes to stage: {op: add|remove|edit|move|discard, device, scope_id (default LOCAL), rulebase_id (default PRIMARY), predecessor (add: the rule to go after; move: after this rule, empty = first), rule_id (remove, edit, move, discard), rule (add, edit: the rule's WHOLE definition: name, action, enabled, sourceZones, destinationZones, sourceAddresses, destinationAddresses, sourceUsers, applications, services)}; discard drops a rule's staged add, edit, move or removal",
+      "description": "firewall rule changes to stage: {op: add|remove|edit|move|discard, device, scope_id and rulebase_id (leave both out: the rule goes to the rulebase Forward says is editable, VSYS/PRIMARY on PAN-OS since 26.12, LOCAL/PRIMARY before), predecessor (add, move: the id of the rule to go after, from verify-change view describe with device, which has no ids on Forward 26.12 yet; left out = first in the rulebase), rule_id (remove, edit, move, discard), rule (add, edit: the rule's WHOLE definition: name, action, enabled, sourceZones, destinationZones, sourceAddresses, destinationAddresses, sourceUsers, applications, services; enabled left out means disabled, and an unknown member is refused); the two zone fields are lists, while the address, user, application and service fields are OBJECTS, not lists: {} means any, addresses are {\"subnets\": [\"192.0.2.0/24\"]}}; discard drops a rule's staged add, edit, move or removal",
       "items": {
         "type": "object",
         "required": [

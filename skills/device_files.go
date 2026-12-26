@@ -1,7 +1,7 @@
 package skills
 
 import (
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
 	"context"
 	"encoding/json"
@@ -9,8 +9,9 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/modelport"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const deviceFilesName = "inspect-device-files"
@@ -48,7 +49,11 @@ const (
 // "pre-shared-key ascii-text VALUE", "pre-shared-key local 6 VALUE".
 var redactor = regexp.MustCompile(`(?i)\b(password|secret|encrypted-password|authentication-key|pre-shared-key|preshared-key|private-key|key-string|md5|sha256|token|passphrase)(\s+(?:\d+\s+)?(?:(?:md5|sha\d*|ascii-text|hexadecimal|local|remote|cleartext|encrypted)\s+)?(?:\d\s+)?|\s*[:=]\s*)("[^"]*"|\S+)`)
 
-// SNMPv3 user passwords: "auth sha AUTHPASS priv aes 128 PRIVPASS" (on snmp lines only).
+// SNMPv3 user passwords: "auth sha AUTHPASS priv aes 128 PRIVPASS" (on snmp lines only). A group line ("snmp-server group G v3 priv context C
+// access ACL") holds no secret: its "priv" is a security level, and the words after it (context, read, write, notify, access and the ACL) are what an
+// audit reads, so the rule is not applied there.
+var snmpGroupLine = regexp.MustCompile(`(?i)^\s*snmp-server\s+group\b`)
+
 var snmpV3Auth = regexp.MustCompile(`(?i)(\b(?:auth\s+(?:md5|sha\d*)|priv\s+(?:(?:des56|3des|des|aes[-\s]*\d*)\s+)?)(?:\s*))(\S+)`)
 
 // An SNMP community is a secret, a BGP community is routing policy. Only redact "community" where it is SNMP: a
@@ -95,13 +100,15 @@ func redact(line string) (string, bool) {
 	}
 	if strings.Contains(strings.ToLower(line), "snmp") || junosSNMPOpen.MatchString(line) {
 		out = snmpCommunity.ReplaceAllString(out, "${1}<redacted>")
-		out = snmpV3Auth.ReplaceAllString(out, "${1}<redacted>")
+		if !snmpGroupLine.MatchString(line) {
+			out = snmpV3Auth.ReplaceAllString(out, "${1}<redacted>")
+		}
 	}
 	return out, out != line
 }
 
 // redactedNote says how many lines were redacted, and how to see them unless this session keeps redaction on (FWDCTL_FORCE_REDACT).
-func redactedNote(s *fwd.Session, n int) string {
+func redactedNote(s session.Session, n int) string {
 	how := "set no_redact to see them"
 	if s.ForceRedact() {
 		how = "this session keeps redaction on"
@@ -116,7 +123,7 @@ func clipLine(l string) string {
 	return l
 }
 
-func inspectDeviceFiles(ctx context.Context, s *fwd.Session, raw json.RawMessage) (result.Result, error) {
+func inspectDeviceFiles(ctx context.Context, s session.Session, raw json.RawMessage) (result.Result, error) {
 	var in deviceFilesInput
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return result.Result{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
@@ -125,15 +132,15 @@ func inspectDeviceFiles(ctx context.Context, s *fwd.Session, raw json.RawMessage
 	if err != nil {
 		return result.Result{}, err
 	}
-	cx := fwd.Context(in.NetworkID, snap)
-	if snap != nil && !fwd.IsReady(snap) {
+	cx := modelport.SnapshotContext(in.NetworkID, snap)
+	if snap != nil && !session.IsReady(snap) {
 		return notReadySnapshot(deviceFilesName, cx, snap, "")
 	}
-	if !fwd.IsReady(snap) {
+	if !session.IsReady(snap) {
 		return result.NewUnknown(deviceFilesName, "No processed snapshot is available to read", cx,
 			[]string{"no processed snapshot; nothing was read"}, result.Options{NextActions: []string{"investigate-collection-failure"}})
 	}
-	sid := fwd.SnapshotID(cx)
+	sid := modelport.SnapshotID(cx)
 	var limits []string
 	if cx.State == "predicted" {
 		limits = append(limits, "read from a predicted snapshot: files describe a prediction, not collected state")
@@ -157,7 +164,7 @@ func inspectDeviceFiles(ctx context.Context, s *fwd.Session, raw json.RawMessage
 		return searchAllFiles(ctx, s, in, cx, sid, re, limits)
 	}
 	data, truncated, err := s.DeviceFile(ctx, in.NetworkID, in.Device, in.File, sid, maxFileDownload)
-	if fwd.NotFound(err) {
+	if session.NotFound(err) {
 		return result.NewUnknown(deviceFilesName, fmt.Sprintf("Forward has no file %q for device %q in this snapshot", in.File, in.Device), cx,
 			append(limits, "device or file not found; names are exact. Use mode list to see the files"), result.Options{})
 	}
@@ -185,7 +192,7 @@ func inspectDeviceFiles(ctx context.Context, s *fwd.Session, raw json.RawMessage
 	base := map[string]any{"device": in.Device, "file": in.File, "total_lines": len(lines)}
 	if cx.State == "predicted" {
 		// on a predicted snapshot Forward says how many lines of this file the prediction changed (and from which change set and base); one line is read to get it
-		ex, _, perr := s.Client.Snapshots.FileExcerpts(ctx, sid, in.Device, in.File, []forward.FileLines{{Start: 0, End: 0}})
+		ex, _, perr := s.API().Snapshots.FileExcerpts(ctx, sid, in.Device, in.File, []domain.FileLines{{Start: 0, End: 0}})
 		switch {
 		case perr != nil:
 			limits = append(limits, "how many lines the prediction changed could not be read ("+perr.Error()+")")
@@ -216,9 +223,9 @@ func inspectDeviceFiles(ctx context.Context, s *fwd.Session, raw json.RawMessage
 		Evidence: []result.Evidence{result.NewEvidence(result.EvConfig, "downloadDeviceFile", cx.SnapshotID, base, finding)}})
 }
 
-func listDeviceFiles(ctx context.Context, s *fwd.Session, in deviceFilesInput, cx result.Context, sid string, limits []string) (result.Result, error) {
+func listDeviceFiles(ctx context.Context, s session.Session, in deviceFilesInput, cx result.Context, sid string, limits []string) (result.Result, error) {
 	files, err := s.DeviceFiles(ctx, in.NetworkID, in.Device, sid)
-	if fwd.NotFound(err) {
+	if session.NotFound(err) {
 		return result.NewUnknown(deviceFilesName, fmt.Sprintf("Forward has no device %q in this snapshot", in.Device), cx,
 			append(limits, "device not found; names are exact (use inspect-inventory kind devices)"), result.Options{NextActions: []string{"inspect-inventory"}})
 	}
@@ -286,7 +293,8 @@ func searchLines(lines []string, re *regexp.Regexp, in deviceFilesInput, show fu
 		for j := max(i-ctxN, 0); j <= min(i+ctxN, len(lines)-1); j++ {
 			around = append(around, fmt.Sprintf("%d: %s", j+1, show(lines[j])))
 		}
-		hits = append(hits, map[string]any{"line": i + 1, "context": around})
+		// the same "text" key as a search across files, so a reader of .text works with or without file (field gap G34); context stays
+		hits = append(hits, map[string]any{"line": i + 1, "text": show(l), "context": around})
 	}
 	base["pattern"], base["matches"], base["hits"] = in.Pattern, total, hits
 	if total > in.Offset+len(hits) {
@@ -307,9 +315,9 @@ const (
 
 // searchAllFiles is mode search with no file: the pattern is searched in every collected file of one device (up to maxSearchFiles files and maxSearchBytes in all), answering "which of
 // this device's files mention X". Each file's match count is listed; the first max_matches matching lines overall are shown with their file and line number.
-func searchAllFiles(ctx context.Context, s *fwd.Session, in deviceFilesInput, cx result.Context, sid string, re *regexp.Regexp, limits []string) (result.Result, error) {
+func searchAllFiles(ctx context.Context, s session.Session, in deviceFilesInput, cx result.Context, sid string, re *regexp.Regexp, limits []string) (result.Result, error) {
 	files, err := s.DeviceFiles(ctx, in.NetworkID, in.Device, sid)
-	if fwd.NotFound(err) {
+	if session.NotFound(err) {
 		return result.NewUnknown(deviceFilesName, fmt.Sprintf("Forward has no device %q in this snapshot", in.Device), cx,
 			append(limits, "device not found; names are exact (use inspect-inventory kind devices)"), result.Options{NextActions: []string{"inspect-inventory"}})
 	}

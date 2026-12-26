@@ -4,7 +4,7 @@ import (
 	"context"
 	"strings"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // flowFacts is what the organization's effective configuration says about the two properties that decide whether advanced reachability can produce anything:
@@ -23,15 +23,16 @@ type flowFacts struct {
 	Read     bool   // the effective organization properties were read
 	Disabled bool   // disable_flow_computation is true
 	Mode     string // advanced_reachability_analysis (ASYNC or ON_DEMAND), "" when not returned
+	Timeout  string // reachability_timeout_minutes, "" when not returned
 	Err      string // why the read failed
 }
 
-func readFlowFacts(ctx context.Context, s *fwd.Session) flowFacts {
+func readFlowFacts(ctx context.Context, s session.Session) flowFacts {
 	eff, err := s.EffectiveOrgConfig(ctx)
 	if err != nil {
 		return flowFacts{Err: err.Error()}
 	}
-	return flowFacts{Read: true, Disabled: strings.EqualFold(eff["disable_flow_computation"], "true"), Mode: strings.ToUpper(strings.TrimSpace(eff["advanced_reachability_analysis"]))}
+	return flowFacts{Read: true, Disabled: strings.EqualFold(eff["disable_flow_computation"], "true"), Mode: strings.ToUpper(strings.TrimSpace(eff["advanced_reachability_analysis"])), Timeout: strings.TrimSpace(eff["reachability_timeout_minutes"])}
 }
 
 // disabledCause says what is known about why flow computation is disabled, and what is not.

@@ -3,28 +3,29 @@ package skills
 import (
 	"context"
 	"fmt"
-	"os"
+	"io"
 	"path/filepath"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/model"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // planPlatformCollector registers and deletes the organization's collectors. Registering creates a credential that Forward shows once, so it goes only to the file the caller names (env_file, mode 600, the TOKEN line
 // a Docker collector's --env-file takes) and never into a result, a log or the plan; the file is created before the registration, so a path that cannot be written is found before a credential exists.
-func planPlatformCollector(ctx context.Context, s *fwd.Session, in editPlatformInput) (*networkPlan, error) {
-	list := func(ctx context.Context) ([]forward.Collector, error) {
-		v, _, err := s.Client.Collectors.List(ctx)
+func planPlatformCollector(ctx context.Context, s session.Session, in editPlatformInput) (*networkPlan, error) {
+	list := func(ctx context.Context) ([]domain.Collector, error) {
+		v, _, err := s.API().Collectors.List(ctx)
 		return v, err
 	}
 	cur, err := list(ctx)
 	if err != nil {
 		return nil, err
 	}
-	find := func(key string) *forward.Collector {
+	find := func(key string) *domain.Collector {
 		for i := range cur {
 			if string(cur[i].ID) == key || cur[i].Name == key || cur[i].Username == key {
 				return &cur[i]
@@ -48,36 +49,36 @@ func planPlatformCollector(ctx context.Context, s *fwd.Session, in editPlatformI
 		if find(name) != nil {
 			return nil, fmt.Errorf("%w: a collector named %q already exists", ErrInvalidInput, name)
 		}
-		if _, err := os.Lstat(path); err == nil {
+		if _, err := s.Host().Lstat(path); err == nil {
 			return nil, fmt.Errorf("%w: env_file %s exists; it is never overwritten (the key is shown once), name a new file", ErrInvalidInput, path)
 		}
-		if st, err := os.Stat(filepath.Dir(path)); err != nil || !st.IsDir() {
+		if st, err := s.Host().Stat(filepath.Dir(path)); err != nil || !st.IsDir() {
 			return nil, fmt.Errorf("%w: the directory of env_file %s does not exist", ErrInvalidInput, path)
 		}
-		var reg *forward.CollectorRegistration
+		var reg *domain.CollectorRegistration
 		return &networkPlan{target: "register collector " + name, action: "register_collector", reversible: true,
 			after:  map[string]any{"name": name, "env_file": path, "env_file_content": "TOKEN=<the collector's username:password>, mode 600"},
 			undo:   "delete the collector (action delete, confirm = its name); stop and remove its container first",
 			limits: []string{"the key is written to env_file and nowhere else; Forward shows it once, so keep that file (a collector re-registered under the same name needs a new key)", "registering attaches nothing: run the collector (docker run --network host --env-file FILE, see reference/collectors.md), wait for it to show CONNECTED (fwdctl wait collector), then edit-network object collector action assign"},
 			do: func(ctx context.Context) error {
-				f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+				f, err := s.Host().CreateExclusive(path)
 				if err != nil {
 					return fmt.Errorf("env_file: %w", err)
 				}
 				defer f.Close()
-				r, _, err := s.Client.Collectors.Register(ctx, forward.CollectorRegistrationRequest{CollectorName: name})
+				r, _, err := s.API().Collectors.Register(ctx, domain.CollectorRegistrationRequest{CollectorName: name})
 				if err != nil {
-					_ = os.Remove(path)
+					_ = f.Discard()
 					return err
 				}
 				reg = r
 				token, err := r.Token()
 				if err == nil {
-					_, err = f.WriteString("TOKEN=" + token + "\n")
+					_, err = io.WriteString(f, "TOKEN="+token+"\n")
 				}
 				if err != nil {
-					_, _ = s.Client.Collectors.Delete(ctx, string(r.ID))
-					_ = os.Remove(path)
+					_, _ = s.API().Collectors.Delete(ctx, string(r.ID))
+					_ = f.Discard()
 					return fmt.Errorf("the key could not be stored, so the registration was deleted again: %v", err)
 				}
 				return f.Close()
@@ -102,11 +103,11 @@ func planPlatformCollector(ctx context.Context, s *fwd.Session, in editPlatformI
 		if c == nil {
 			return nil, fmt.Errorf("%w: no collector %q (inspect-platform area collectors lists them)", ErrInvalidInput, in.Name)
 		}
-		before, _ := fwd.Generic(*c)
+		before, _ := model.Generic(*c)
 		id := string(c.ID)
 		return &networkPlan{target: "delete collector " + c.Name, action: "delete_collector", before: before, reversible: false, confirm: c.Name,
 			limits: []string{"deleting a collector cannot be undone: a new registration has a new username and key. Detach it from its networks first (edit-network object collector); a network that still points at it stops collecting"},
-			do:     func(ctx context.Context) error { _, err := s.Client.Collectors.Delete(ctx, id); return err },
+			do:     func(ctx context.Context) error { _, err := s.API().Collectors.Delete(ctx, id); return err },
 			verify: func(ctx context.Context) (bool, any, error) {
 				now, err := list(ctx)
 				for _, x := range now {
@@ -124,7 +125,7 @@ func planPlatformCollector(ctx context.Context, s *fwd.Session, in editPlatformI
 
 // planCollectorUpgrade queues the upgrade of one collector (name) or of every collector that can take it (definition {"all": true}): the "update" button Forward's UI shows when a collector is out of date. It only queues:
 // Forward waits for a running collection on the collector to finish, then restarts it, and collections queued behind the restart fail with "Collector version changed". PREVIEW: the routes are not in Forward's published spec.
-func planCollectorUpgrade(ctx context.Context, s *fwd.Session, in editPlatformInput, cur []forward.Collector, find func(string) *forward.Collector, list func(context.Context) ([]forward.Collector, error)) (*networkPlan, error) {
+func planCollectorUpgrade(ctx context.Context, s session.Session, in editPlatformInput, cur []domain.Collector, find func(string) *domain.Collector, list func(context.Context) ([]domain.Collector, error)) (*networkPlan, error) {
 	var def struct {
 		All bool `json:"all"`
 	}
@@ -139,7 +140,7 @@ func planCollectorUpgrade(ctx context.Context, s *fwd.Session, in editPlatformIn
 		"to check: read the collector again (inspect-platform area collectors, or inspect-collection view status) until it is no longer updating, then its update status: UP_TO_DATE means it worked; a failed or timed-out upgrade also stops the updating and leaves OUTDATED, so do not wait for UP_TO_DATE alone",
 		"this does not check for a bundled on-prem collector (username \"client\") or a bundled-only deployment, which Forward refuses with 400",
 	}
-	row := func(c forward.Collector) map[string]any {
+	row := func(c domain.Collector) map[string]any {
 		return map[string]any{"name": c.Name, "version": nilIfEmpty(c.Version), "update_status": nilIfEmpty(c.UpdateStatus), "connection": nilIfEmpty(c.ConnectionStatus), "updating": c.CollectorUpdating, "blocker": nilIfEmpty(c.UpgradeBlocker())}
 	}
 	if def.All {
@@ -157,7 +158,7 @@ func planCollectorUpgrade(ctx context.Context, s *fwd.Session, in editPlatformIn
 		}
 		return &networkPlan{target: fmt.Sprintf("queue the upgrade of %d collector(s)", len(rows)), action: "upgrade_collectors", before: rows, after: map[string]any{"queued": len(rows)}, reversible: false, confirm: "all",
 			undo: "none: an upgrade is not undone from here", limits: limits,
-			do: func(ctx context.Context) error { _, _, err := s.Client.Collectors.UpgradeAll(ctx); return err },
+			do: func(ctx context.Context) error { _, _, err := s.API().Collectors.UpgradeAll(ctx); return err },
 			verify: func(ctx context.Context) (bool, any, error) {
 				now, err := list(ctx)
 				queued := 0
@@ -179,7 +180,7 @@ func planCollectorUpgrade(ctx context.Context, s *fwd.Session, in editPlatformIn
 	id, name := string(c.ID), c.Name
 	return &networkPlan{target: "queue the upgrade of collector " + name, action: "upgrade_collector", before: row(*c), after: map[string]any{"queued": true}, reversible: false, confirm: name,
 		undo: "none: an upgrade is not undone from here", limits: limits,
-		do: func(ctx context.Context) error { _, err := s.Client.Collectors.Upgrade(ctx, name); return err },
+		do: func(ctx context.Context) error { _, err := s.API().Collectors.Upgrade(ctx, name); return err },
 		verify: func(ctx context.Context) (bool, any, error) {
 			now, err := list(ctx)
 			for _, x := range now {

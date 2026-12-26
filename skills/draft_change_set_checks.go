@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // draftCheck is a check attached to a change set: the path or NQE verification a use case carries with it, evaluated on the change set's base and on each prediction.
@@ -23,24 +23,24 @@ type draftCheck struct {
 	Params                   map[string]json.RawMessage `json:"params"`
 }
 
-func (c draftCheck) definition() forward.ChangeSetCheckDefinition {
+func (c draftCheck) definition() domain.ChangeSetCheckDefinition {
 	t := strings.ToLower(strings.TrimSpace(c.Type))
-	canon := map[string]string{"isolation": forward.ChangeSetCheckIsolation, "reachability": forward.ChangeSetCheckReachability,
-		"existential": forward.ChangeSetCheckExists, "exists": forward.ChangeSetCheckExists, "nqe": forward.ChangeSetCheckNQE}[t]
+	canon := map[string]string{"isolation": domain.ChangeSetCheckIsolation, "reachability": domain.ChangeSetCheckReachability,
+		"existential": domain.ChangeSetCheckExists, "exists": domain.ChangeSetCheckExists, "nqe": domain.ChangeSetCheckNQE}[t]
 	if canon == "" {
 		canon = c.Type
 	}
-	return forward.ChangeSetCheckDefinition{CheckType: canon, Filters: c.Filters, NoiseTypes: c.NoiseTypes, HeaderFieldsWithDefaults: c.HeaderFieldsWithDefaults,
+	return domain.ChangeSetCheckDefinition{CheckType: canon, Filters: c.Filters, NoiseTypes: c.NoiseTypes, HeaderFieldsWithDefaults: c.HeaderFieldsWithDefaults,
 		ReturnPath: c.ReturnPath, QueryID: c.QueryID, Params: c.Params}
 }
 
-func isIntentCheck(t string) bool { return t != forward.ChangeSetCheckNQE }
+func isIntentCheck(t string) bool { return t != domain.ChangeSetCheckNQE }
 
 // changeSetCheck is edit-change-set lifecycle add_check, edit_check and remove_check: attach, change or detach a change set's own check. Forward has no dry run of it, so a dry run validates the definition and plans.
-func changeSetCheck(ctx context.Context, s *fwd.Session, in draftChangeSetInput, op string) (result.Result, error) {
+func changeSetCheck(ctx context.Context, s session.Session, in draftChangeSetInput, op string) (result.Result, error) {
 	l := in.Lifecycle
 	cx := result.Context{NetworkID: in.NetworkID, State: "current"}
-	var def forward.ChangeSetCheckDefinition
+	var def domain.ChangeSetCheckDefinition
 	switch op {
 	case "add_check":
 		if l.Check == nil {
@@ -53,7 +53,7 @@ func changeSetCheck(ctx context.Context, s *fwd.Session, in draftChangeSetInput,
 		if err := checkIntentFilters(def); err != nil {
 			return result.Result{}, err
 		}
-		if def.CheckType == forward.ChangeSetCheckNQE && strings.TrimSpace(l.Name) != "" {
+		if def.CheckType == domain.ChangeSetCheckNQE && strings.TrimSpace(l.Name) != "" {
 			return result.Result{}, fmt.Errorf("%w: an NQE check takes no name (Forward names it after the query)", ErrInvalidInput)
 		}
 	case "edit_check", "remove_check":
@@ -82,7 +82,7 @@ func changeSetCheck(ctx context.Context, s *fwd.Session, in draftChangeSetInput,
 		}
 		return result.Result{}, err
 	}
-	var cs *forward.ChangeSet
+	var cs *domain.ChangeSet
 	for i := range list {
 		if string(list[i].ID) == in.ChangeSetID {
 			cs = &list[i]
@@ -98,7 +98,7 @@ func changeSetCheck(ctx context.Context, s *fwd.Session, in draftChangeSetInput,
 	if lerr != nil {
 		limits = append(limits, "the checks already attached could not be read ("+lerr.Error()+"), so a duplicate was not looked for")
 	}
-	var found *forward.ChangeSetCheckResult
+	var found *domain.ChangeSetCheckResult
 	for i := range existing {
 		if string(existing[i].ID) == strings.TrimSpace(l.CheckID) {
 			found = &existing[i]
@@ -126,7 +126,7 @@ func changeSetCheck(ctx context.Context, s *fwd.Session, in draftChangeSetInput,
 		}
 		limits = append(limits, "Forward runs the check on the base snapshot before it answers, so adding one can be slow; a check that fails to run still returns success with status ERROR or TIMEOUT, and a timeout can leave the check attached: list the checks (verify-change view describe) before adding it again")
 		do = func() (any, error) {
-			r, _, e := s.Client.Predict.AddChangeSetCheck(ctx, in.NetworkID, id, forward.NewChangeSetCheck{Name: strings.TrimSpace(l.Name), Definition: def})
+			r, _, e := s.API().Predict.AddChangeSetCheck(ctx, in.NetworkID, id, domain.NewChangeSetCheck{Name: strings.TrimSpace(l.Name), Definition: def})
 			if r == nil {
 				return nil, e
 			}
@@ -135,7 +135,7 @@ func changeSetCheck(ctx context.Context, s *fwd.Session, in draftChangeSetInput,
 	case "edit_check":
 		ch.Action, verb = "update_check", "change check "+l.CheckID+" of"
 		ch.Before = map[string]any{"check_id": l.CheckID, "name": nameOf(found), "definition": rawOf(found)}
-		patch := forward.ChangeSetCheckPatch{}
+		patch := domain.ChangeSetCheckPatch{}
 		after := map[string]any{}
 		if n := strings.TrimSpace(l.Name); n != "" {
 			patch.Name, after["name"] = &n, n
@@ -154,7 +154,7 @@ func changeSetCheck(ctx context.Context, s *fwd.Session, in draftChangeSetInput,
 		ch.Undo = "edit_check again with the earlier name or definition (Before)"
 		limits = append(limits, "a new definition replaces the whole old one; the list fields keep their meaning: absent header_fields_with_defaults lets Forward apply its default, an empty list means none")
 		do = func() (any, error) {
-			_, e := s.Client.Predict.UpdateChangeSetCheck(ctx, in.NetworkID, id, l.CheckID, patch)
+			_, e := s.API().Predict.UpdateChangeSetCheck(ctx, in.NetworkID, id, l.CheckID, patch)
 			return after, e
 		}
 	case "remove_check":
@@ -162,11 +162,11 @@ func changeSetCheck(ctx context.Context, s *fwd.Session, in draftChangeSetInput,
 		ch.Before = map[string]any{"check_id": l.CheckID, "name": nameOf(found), "definition": rawOf(found)}
 		ch.Undo = "add_check with the definition in Before (the new check gets a new id)"
 		do = func() (any, error) {
-			_, e := s.Client.Predict.DeleteChangeSetCheck(ctx, in.NetworkID, id, l.CheckID)
+			_, e := s.API().Predict.DeleteChangeSetCheck(ctx, in.NetworkID, id, l.CheckID)
 			return nil, e
 		}
 	}
-	if def.ReturnPath == forward.ReturnPathSymmetric {
+	if def.ReturnPath == domain.ReturnPathSymmetric {
 		limits = append(limits, "returnPath SYMMETRIC: a colleague measured on one build that Forward accepts and stores it but symmetry was not asserted (the check passed on a flow whose two directions crossed different backbones, and on every prediction of a change set that moved traffic), so a passing check with it proves nothing about the return path; to assert symmetry add one check per direction, each through the device that direction must cross, and read the pair together. Not confirmed on other builds")
 	}
 	limits = append(limits, "needs MANAGE_CHANGE_SETS and the organization property PREDICT_MODELING; an unlicensed check category is refused with 403", "this route is a preview of Forward's appserver (not in the published OpenAPI), so its behaviour can change between builds", "a change set's checks run on its base and on each prediction; they do not touch a device")
@@ -192,14 +192,14 @@ func changeSetCheck(ctx context.Context, s *fwd.Session, in draftChangeSetInput,
 		Evidence: []result.Evidence{result.NewEvidence(result.EvPredict, "changeSetCheck", nil, map[string]any{"mode": result.ModeApplied, "op": op, "change_set_id": id, "result": detail}, finding)}})
 }
 
-func nameOf(c *forward.ChangeSetCheckResult) string {
+func nameOf(c *domain.ChangeSetCheckResult) string {
 	if c == nil {
 		return ""
 	}
 	return c.Name
 }
 
-func rawOf(c *forward.ChangeSetCheckResult) json.RawMessage {
+func rawOf(c *domain.ChangeSetCheckResult) json.RawMessage {
 	if c == nil || len(c.Definition) == 0 {
 		return nil
 	}
@@ -209,21 +209,21 @@ func rawOf(c *forward.ChangeSetCheckResult) json.RawMessage {
 // checkIntentFilters runs an intent check's filters through the SDK's typed builders, which refuse what Forward accepts at staging and then
 // throws on when the check runs (a Reachability check with headers on its "to" end, a bypass or flowTypes): such a check would come back
 // only as ERROR. Filters the SDK cannot read (a key or filter type newer than it) are passed through unchanged, never refused for that.
-func checkIntentFilters(def forward.ChangeSetCheckDefinition) error {
+func checkIntentFilters(def domain.ChangeSetCheckDefinition) error {
 	if !isIntentCheck(def.CheckType) || len(def.Filters) == 0 {
 		return nil
 	}
-	q, err := forward.ParseIntentQuery(def.Filters)
+	q, err := domain.ParseIntentQuery(def.Filters)
 	if err != nil {
 		return nil
 	}
 	switch def.CheckType {
-	case forward.ChangeSetCheckReachability:
-		_, err = forward.NewReachabilityCheck("", q)
-	case forward.ChangeSetCheckIsolation:
-		_, err = forward.NewIsolationCheck("", q)
-	case forward.ChangeSetCheckExists:
-		_, err = forward.NewExistentialCheck("", q, def.ReturnPath)
+	case domain.ChangeSetCheckReachability:
+		_, err = domain.NewReachabilityCheck("", q)
+	case domain.ChangeSetCheckIsolation:
+		_, err = domain.NewIsolationCheck("", q)
+	case domain.ChangeSetCheckExists:
+		_, err = domain.NewExistentialCheck("", q, def.ReturnPath)
 	}
 	if err != nil {
 		return fmt.Errorf("%w: %v (Forward would accept this check and then fail it at run time, reporting only ERROR)", ErrInvalidInput, err)

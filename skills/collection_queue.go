@@ -7,10 +7,11 @@ import (
 	"strings"
 	"time"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/modelport"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const (
@@ -22,7 +23,7 @@ const (
 
 // queueProfile buckets Forward's collector task series over the run (the same bucket width as the in-flight profile): the most devices queued, running and holding slots in each
 // bucket, so a stretch with nothing running can be told from one where work waited for a slot. gap, when given as offsets in seconds, is summarised on its own. nil when the series is empty.
-func queueProfile(p *forward.SnapshotTaskProgress, origin time.Time, bucketSeconds int64, gap [2]int64) map[string]any {
+func queueProfile(p *domain.SnapshotTaskProgress, origin time.Time, bucketSeconds int64, gap [2]int64) map[string]any {
 	n := len(p.Timestamps)
 	if n == 0 || len(p.Queued) != n || len(p.Running) != n {
 		return nil
@@ -73,11 +74,11 @@ func queueProfile(p *forward.SnapshotTaskProgress, origin time.Time, bucketSecon
 
 // taskEndStates reads the subtasks of a collector task that did not simply succeed (Forward lists running, failed, timed-out and cancelled ones first) and counts them by state,
 // with the devices that timed out or were cancelled and how long each ran.
-func taskEndStates(ctx context.Context, s *fwd.Session, taskID string) (map[string]any, error) {
+func taskEndStates(ctx context.Context, s session.Session, taskID string) (map[string]any, error) {
 	if !strings.HasPrefix(taskID, "P") {
 		taskID = "P" + taskID
 	}
-	t, _, err := s.Client.CollectorTasks.GetWithSubTasks(ctx, taskID, problemSubTasks)
+	t, _, err := s.API().CollectorTasks.GetWithSubTasks(ctx, taskID, problemSubTasks)
 	if err != nil {
 		return nil, err
 	}
@@ -85,7 +86,7 @@ func taskEndStates(ctx context.Context, s *fwd.Session, taskID string) (map[stri
 	var bad []map[string]any
 	for _, st := range t.SubTasks {
 		counts[st.Status]++
-		if st.Status != forward.CollectorTaskTimedOut && st.Status != forward.CollectorTaskCanceled && st.Status != forward.CollectorTaskFailed {
+		if st.Status != domain.CollectorTaskTimedOut && st.Status != domain.CollectorTaskCanceled && st.Status != domain.CollectorTaskFailed {
 			continue
 		}
 		row := map[string]any{"device": st.Description, "status": st.Status}
@@ -105,7 +106,7 @@ func taskEndStates(ctx context.Context, s *fwd.Session, taskID string) (map[stri
 		b, _ := bad[j]["ran_seconds"].(float64)
 		return a > b
 	})
-	out := map[string]any{"subtasks_read": len(t.SubTasks), "by_status": counts, "task_progress": t.Progress, "timed_out": counts[forward.CollectorTaskTimedOut]}
+	out := map[string]any{"subtasks_read": len(t.SubTasks), "by_status": counts, "task_progress": t.Progress, "timed_out": counts[domain.CollectorTaskTimedOut]}
 	bad, badTotal := result.CapRow(bad, maxEndStateShown)
 	if badTotal > len(bad) {
 		out["more_not_shown"] = badTotal - len(bad)
@@ -119,8 +120,8 @@ func taskEndStates(ctx context.Context, s *fwd.Session, taskID string) (map[stri
 
 // addQueue adds what Forward recorded about queued and running subtasks over the run, and the end state of the devices with no recorded collection (timed out, cancelled, failed), to
 // stats. A failure to read either is a limit, not an error: the per-device metrics stand on their own.
-func addQueue(ctx context.Context, s *fwd.Session, in collectionInput, cx result.Context, m *forward.SnapshotCollectionMetrics, prof, stats map[string]any, limits *[]string) {
-	snapID := fwd.SnapshotID(cx)
+func addQueue(ctx context.Context, s session.Session, in collectionInput, cx result.Context, m *domain.SnapshotCollectionMetrics, prof, stats map[string]any, limits *[]string) {
+	snapID := modelport.SnapshotID(cx)
 	origin, ok := runOrigin(m)
 	if !ok {
 		return
@@ -129,7 +130,7 @@ func addQueue(ctx context.Context, s *fwd.Session, in collectionInput, cx result
 	if gaps, ok := prof["idle_gaps"].([]map[string]any); ok {
 		gap = [2]int64{gaps[0]["from_seconds"].(int64), gaps[0]["to_seconds"].(int64)}
 	}
-	if p, _, err := s.Client.CollectorTasks.SnapshotProgress(ctx, snapID); err != nil {
+	if p, _, err := s.API().CollectorTasks.SnapshotProgress(ctx, snapID); err != nil {
 		*limits = append(*limits, "Forward's collector task series (queued and running devices over time) could not be read: "+err.Error())
 	} else if p == nil {
 		*limits = append(*limits, "Forward returned no collector task series for this snapshot")
@@ -169,11 +170,11 @@ func addQueue(ctx context.Context, s *fwd.Session, in collectionInput, cx result
 
 // runningAt lists the collector subtasks in progress at an instant (started by then, not finished before it): what Forward was working on, by its own description, when the device
 // view shows nothing collecting. A subtask is usually one device but can be a batch of interdependent devices or a controller; its description says which.
-func runningAt(ctx context.Context, s *fwd.Session, taskID string, at, origin time.Time, limits *[]string) any {
+func runningAt(ctx context.Context, s session.Session, taskID string, at, origin time.Time, limits *[]string) any {
 	if !strings.HasPrefix(taskID, "P") {
 		taskID = "P" + taskID
 	}
-	subs, _, err := s.Client.CollectorTasks.SubTasksAt(ctx, taskID, at)
+	subs, _, err := s.API().CollectorTasks.SubTasksAt(ctx, taskID, at)
 	if err != nil {
 		*limits = append(*limits, "the collector subtasks running in the gap could not be read: "+err.Error())
 		return nil
@@ -192,7 +193,7 @@ func runningAt(ctx context.Context, s *fwd.Session, taskID string, at, origin ti
 	*limits = append(*limits, "running_in_the_gap is every collector subtask in progress at the middle of the longest idle gap (first 50, oldest start first), by Forward's own description: usually one device, but a controller or a family of interdependent devices (for example a Viptela vSmart with its edges, an ACI fabric, an F5 or ASA family) is collected as ONE subtask whose devices start inside it, so the devices' start times can trail the subtask's")
 	timedOut := 0
 	for _, st := range subs {
-		if st.Status == forward.CollectorTaskTimedOut {
+		if st.Status == domain.CollectorTaskTimedOut {
 			timedOut++
 		}
 	}

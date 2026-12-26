@@ -11,10 +11,11 @@ import (
 	"sync"
 	"sync/atomic"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
+	"github.com/forwardnetworks/forward-go-sdk/ports"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // The library-wide reads of find-nqe-query: a recursive listing with an intent filter (a customer keeps categories at the end of a query's
@@ -44,7 +45,7 @@ func compileFindRegex(input, text string) (*regexp.Regexp, error) {
 }
 
 // libraryUnder returns the library's queries whose path is under dir (any depth), sorted by path, optionally keeping only those whose intent matches.
-func libraryUnder(ctx context.Context, s *fwd.Session, dir string, intent *regexp.Regexp, repository string) (all, kept []forward.NQEQuery, err error) {
+func libraryUnder(ctx context.Context, s session.Session, dir string, intent *regexp.Regexp, repository string) (all, kept []domain.NQEQuery, err error) {
 	// the whole library is asked for and filtered here by path prefix: how Forward treats ?dir= (one level or all) is not relied on
 	lib, err := s.NQELibrary(ctx, "")
 	if err != nil {
@@ -91,7 +92,7 @@ func normalizeFindDir(d string) (string, error) {
 }
 
 // listNQERecursive lists every query under in.Directory, at any depth, with its intent, optionally only those whose intent matches in.Intent.
-func listNQERecursive(ctx context.Context, s *fwd.Session, in findNQEInput, cx result.Context) (result.Result, error) {
+func listNQERecursive(ctx context.Context, s session.Session, in findNQEInput, cx result.Context) (result.Result, error) {
 	dir, err := normalizeFindDir(in.Directory)
 	if err != nil {
 		return result.Result{}, err
@@ -154,7 +155,7 @@ func listNQERecursive(ctx context.Context, s *fwd.Session, in findNQEInput, cx r
 // searchNQESources reads the source of the organization's queries under in.Directory (those whose intent matches in.Intent, when given) and lists
 // the ones whose source matches in.SourceMatches, with the first matching lines. Each source is one request, so at most maxSourceReads are read;
 // when more qualify the search is partial and the answer says so (a partial "none" is unknown, never a pass).
-func searchNQESources(ctx context.Context, s *fwd.Session, in findNQEInput, cx result.Context) (result.Result, error) {
+func searchNQESources(ctx context.Context, s session.Session, in findNQEInput, cx result.Context) (result.Result, error) {
 	dir, err := normalizeFindDir(in.Directory)
 	if err != nil {
 		return result.Result{}, err
@@ -173,7 +174,7 @@ func searchNQESources(ctx context.Context, s *fwd.Session, in findNQEInput, cx r
 	if err != nil {
 		return result.Result{}, err
 	}
-	var org []forward.NQEQuery
+	var org []domain.NQEQuery
 	builtin := 0
 	for _, q := range kept {
 		if strings.HasPrefix(q.QueryID, "Q_") {
@@ -195,14 +196,14 @@ func searchNQESources(ctx context.Context, s *fwd.Session, in findNQEInput, cx r
 	toRead, omitted, _ := result.Page(org, in.Offset, maxSourceReads, "query sources read")
 	commit := in.CommitID
 	if commit == "" {
-		head, _, herr := s.Client.NQERepository.Head(ctx)
+		head, _, herr := s.API().NQERepository.Head(ctx)
 		if herr != nil {
 			return result.Result{}, herr
 		}
 		commit = string(head)
 	}
 	type outcome struct {
-		q     forward.NQEQuery
+		q     domain.NQEQuery
 		lines []map[string]any
 		n     int
 		err   error
@@ -215,7 +216,7 @@ func searchNQESources(ctx context.Context, s *fwd.Session, in findNQEInput, cx r
 	defer stop()
 	var refusedFlag atomic.Bool
 	isRefusal := func(e error) bool {
-		return forward.IsStatus(e, http.StatusUnauthorized) || forward.IsStatus(e, http.StatusForbidden) || forward.IsStatus(e, http.StatusTooManyRequests) || errors.Is(e, forward.ErrEndpointNotServed)
+		return ports.IsStatus(e, http.StatusUnauthorized) || ports.IsStatus(e, http.StatusForbidden) || ports.IsStatus(e, http.StatusTooManyRequests) || errors.Is(e, domain.ErrEndpointNotServed)
 	}
 	for i := range toRead {
 		wg.Add(1)
@@ -236,7 +237,7 @@ func searchNQESources(ctx context.Context, s *fwd.Session, in findNQEInput, cx r
 			}
 			defer func() { <-sem }()
 			o := outcome{q: toRead[i]}
-			got, _, gerr := s.Client.NQERepository.GetQueryByID(stopCtx, commit, toRead[i].QueryID)
+			got, _, gerr := s.API().NQERepository.GetQueryByID(stopCtx, commit, toRead[i].QueryID)
 			if gerr != nil {
 				o.err = gerr
 				if isRefusal(gerr) {

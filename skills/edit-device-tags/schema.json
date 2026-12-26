@@ -37,7 +37,7 @@
     },
     "snapshot_id": {
       "type": "string",
-      "description": "The snapshot the change takes effect from and membership is read at. Omitted: the newest processed snapshot, so NQE shows the tag on it at once (later snapshots inherit it). \"staging\": no snapshot, the change starts after every existing snapshot (the devices must be collection sources)."
+      "description": "The snapshot the change takes effect from and membership is read at. Omitted: the newest processed snapshot, so NQE shows the tag on it at once (later snapshots inherit it). \"staging\": no snapshot, the change starts after every existing snapshot (the devices must be collection sources). If the newest snapshot cannot be read, nothing is planned or written: the error says to give snapshot_id or run it again."
     },
     "apply": {
       "type": "boolean",

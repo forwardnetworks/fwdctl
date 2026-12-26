@@ -11,11 +11,11 @@ import (
 	"strings"
 	"time"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/ports"
 	"github.com/spf13/cobra"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
 	"github.com/forwardnetworks/fwdctl/nqelint"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // nqeExplain prints Forward's optimized plan for a query: the Query Debug Panel's text. It shows whether the query runs device-parallel (the first line starts parallel_foreach), where a lookup replaced a
@@ -66,9 +66,9 @@ func (a *app) nqeExplain() *cobra.Command {
 			}
 			var plan string
 			if queryID != "" {
-				plan, _, err = sess.Client.NQE.ExplainQuery(cmd.Context(), queryID, commitID, snapshot, p)
+				plan, _, err = sess.API().NQE.ExplainQuery(cmd.Context(), queryID, commitID, snapshot, p)
 			} else {
-				plan, _, err = sess.Client.NQE.ExplainPath(cmd.Context(), path, snapshot, p)
+				plan, _, err = sess.API().NQE.ExplainPath(cmd.Context(), path, snapshot, p)
 			}
 			if err != nil {
 				fmt.Fprintf(a.err, "error: %v\n", err)
@@ -131,7 +131,7 @@ func (a *app) explainFile(cmd *cobra.Command, file, draftPath, network, snapshot
 		return a.fail("--file --apply writes a draft in the NQE workspace, which a read-only session (FWDCTL_READONLY or impersonation) must not do; run it as your own login without FWDCTL_READONLY")
 	}
 	ctx := cmd.Context()
-	if d, _, derr := sess.Client.NQERepository.GetDraft(ctx, draftPath); derr != nil {
+	if d, _, derr := sess.API().NQERepository.GetDraft(ctx, draftPath); derr != nil {
 		fmt.Fprintf(a.err, "error: cannot check for a draft at %s: %v\n", draftPath, derr)
 		return a.exit(3)
 	} else if d != nil {
@@ -142,15 +142,15 @@ func (a *app) explainFile(cmd *cobra.Command, file, draftPath, network, snapshot
 			snapshot = string(s.ID)
 		}
 	}
-	if _, err := sess.Client.NQERepository.AddQuery(ctx, draftPath, string(src)); err != nil {
+	if _, err := sess.API().NQERepository.AddQuery(ctx, draftPath, string(src)); err != nil {
 		fmt.Fprintf(a.err, "error: saving the draft at %s: %v (it may exist; trying to discard it)\n", draftPath, err)
-		_, _ = sess.Client.NQERepository.DiscardChange(context.WithoutCancel(ctx), draftPath)
+		_, _ = sess.API().NQERepository.DiscardChange(context.WithoutCancel(ctx), draftPath)
 		return a.exit(3)
 	}
-	plan, _, perr := sess.Client.NQE.ExplainPath(ctx, draftPath, snapshot, p)
+	plan, _, perr := sess.API().NQE.ExplainPath(ctx, draftPath, snapshot, p)
 	dctx, stop := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer stop()
-	if _, derr := sess.Client.NQERepository.DiscardChange(dctx, draftPath); derr != nil {
+	if _, derr := sess.API().NQERepository.DiscardChange(dctx, draftPath); derr != nil {
 		fmt.Fprintf(a.err, "warning: the draft at %s could not be discarded (%v); remove it in the NQE Library or with the draft discard call\n", draftPath, derr)
 	} else {
 		fmt.Fprintf(a.err, "wrote the throwaway draft %s and discarded it\n", draftPath)
@@ -203,7 +203,7 @@ func (a *app) nqeMetrics() *cobra.Command {
 		Example: "  fwdctl nqe metrics --min-seconds 30 --limit 20",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			opt := forward.NQERunMetricsOptions{}
+			opt := ports.NQERunMetricsOptions{}
 			if cmd.Flags().Changed("min-seconds") {
 				opt.MinExecutionSeconds = &minSeconds
 			}
@@ -228,9 +228,9 @@ func (a *app) nqeMetrics() *cobra.Command {
 			if err != nil {
 				return a.fail("%v", err)
 			}
-			ms, _, err := sess.Client.NQE.RunMetrics(cmd.Context(), opt)
+			ms, _, err := sess.API().NQE.RunMetrics(cmd.Context(), opt)
 			if err != nil {
-				if op, ok := fwd.MissingPermission(err); ok {
+				if op, ok := session.MissingPermission(err); ok {
 					fmt.Fprintf(a.err, "error: this login lacks %s, a Forward debug permission most logins do not have\n", op)
 					return a.exit(3)
 				}

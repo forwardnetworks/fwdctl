@@ -5,14 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // collectionTriage is view triage: first contact with a network's collection health in ONE call. It runs the summary, the slowest
 // devices and the worst-failing platform group, and merges them into one finding and one evidence list, so an SE does not run three
 // skills to get oriented. It takes no inputs of its own beyond network_id and snapshot_id.
-func collectionTriage(ctx context.Context, s *fwd.Session, in collectionInput, cx result.Context) (result.Result, error) {
+func collectionTriage(ctx context.Context, s session.Session, in collectionInput, cx result.Context) (result.Result, error) {
 	sumRaw, _ := json.Marshal(map[string]any{"network_id": in.NetworkID, "snapshot_id": in.SnapshotID})
 	summary, err := investigateCollectionFailure(ctx, s, sumRaw)
 	if err != nil {

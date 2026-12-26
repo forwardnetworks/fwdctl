@@ -75,8 +75,8 @@
           "type": "string"
         },
         "asset_id": {
-          "type": "integer",
-          "description": "the global host id a critical_assets row gives the asset"
+          "type": ["integer", "string"],
+          "description": "the global host id a critical_assets row gives the asset (as the number or the string it shows)"
         },
         "offset": {
           "type": "integer",

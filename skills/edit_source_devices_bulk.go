@@ -9,9 +9,12 @@ import (
 	"time"
 
 	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
+	"github.com/forwardnetworks/forward-go-sdk/ports"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/model"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const (
@@ -38,7 +41,7 @@ type bulkDeviceEntry struct {
 
 // planDevicesBulk changes many classic devices in one call: definition.devices is a list of {name, ...fields} (the fields of a single update). The dry run shows each device's change (only the fields that change)
 // and a count by target collector; the apply patches them a few at a time, retries a transient failure (the SDK client does), and reports each device. A name that is not in the list is skipped and named.
-func planDevicesBulk(ctx context.Context, s *fwd.Session, in editSourceInput, cur []forward.ClassicDevice) (*networkPlan, error) {
+func planDevicesBulk(ctx context.Context, s session.Session, in editSourceInput, cur []domain.ClassicDevice) (*networkPlan, error) {
 	if in.Name != "" {
 		return nil, fmt.Errorf("%w: give name (one device) or definition.devices (many), not both", ErrInvalidInput)
 	}
@@ -56,13 +59,13 @@ func planDevicesBulk(ctx context.Context, s *fwd.Session, in editSourceInput, cu
 	if len(def.Devices) > maxBulkDevices {
 		return nil, fmt.Errorf("%w: %d devices in one call; at most %d (split the list)", ErrInvalidInput, len(def.Devices), maxBulkDevices)
 	}
-	have := map[string]*forward.ClassicDevice{}
+	have := map[string]*domain.ClassicDevice{}
 	for i := range cur {
 		have[cur[i].Name] = &cur[i]
 	}
 	type item struct {
 		name    string
-		patch   forward.ClassicDevicePatch
+		patch   domain.ClassicDevicePatch
 		before  map[string]any
 		after   map[string]any
 		changes bool
@@ -85,6 +88,9 @@ func planDevicesBulk(ctx context.Context, s *fwd.Session, in editSourceInput, cu
 			return nil, fmt.Errorf("%w: device %q is listed twice", ErrInvalidInput, e.Name)
 		}
 		seen[e.Name] = true
+		if err := refuseNullInUpdate(raw); err != nil {
+			return nil, fmt.Errorf("devices[%d] (%s): %w", i, e.Name, err)
+		}
 		d, ok := have[e.Name]
 		if !ok {
 			missing = append(missing, e.Name)
@@ -94,7 +100,7 @@ func planDevicesBulk(ctx context.Context, s *fwd.Session, in editSourceInput, cu
 		if err != nil {
 			return nil, fmt.Errorf("devices[%d] (%s): %w", i, e.Name, err)
 		}
-		after, _ := fwd.Generic(patch)
+		after, _ := model.Generic(patch)
 		am, _ := after.(map[string]any)
 		if am == nil {
 			am = map[string]any{}
@@ -102,7 +108,7 @@ func planDevicesBulk(ctx context.Context, s *fwd.Session, in editSourceInput, cu
 		if len(patch.Clear) > 0 {
 			am["clear"] = patch.Clear
 		}
-		beforeFull, _ := fwd.Generic(d)
+		beforeFull, _ := model.Generic(d)
 		bm, _ := beforeFull.(map[string]any)
 		before := map[string]any{}
 		same := true
@@ -137,7 +143,7 @@ func planDevicesBulk(ctx context.Context, s *fwd.Session, in editSourceInput, cu
 	// devices with the same change go in one request (one transaction on Forward: all or none), in chunks
 	type batch struct {
 		names []string
-		patch forward.ClassicDevicePatch
+		patch domain.ClassicDevicePatch
 	}
 	var batches []batch
 	groups := map[string][]int{}
@@ -191,7 +197,7 @@ func planDevicesBulk(ctx context.Context, s *fwd.Session, in editSourceInput, cu
 					defer wg.Done()
 					for i := range ch {
 						// the same patch applied twice leaves the same devices, so the SDK may repeat it after a failure whose outcome is unknown
-						_, err := s.Client.ClassicDevices.PatchMany(forward.WithIdempotent(ctx), in.NetworkID, batches[i].names, batches[i].patch)
+						_, err := s.API().ClassicDevices.PatchMany(forward.WithIdempotent(ctx), in.NetworkID, batches[i].names, batches[i].patch)
 						results[i] = outcome{len(batches[i].names), err}
 					}
 				}()
@@ -207,7 +213,7 @@ func planDevicesBulk(ctx context.Context, s *fwd.Session, in editSourceInput, cu
 				if r.err != nil {
 					failedDevices += r.n
 					note := oneLineNote(r.err.Error())
-					if d, ok := forward.RateLimitLockout(r.err); ok {
+					if d, ok := ports.RateLimitLockout(r.err); ok {
 						note += fmt.Sprintf(" (Forward's API rate limit locked this login out for another %s; every session sharing it is refused until then, so wait and run it again with fewer requests in a minute)", d.Round(time.Second))
 					}
 					failed = append(failed, fmt.Sprintf("request %d (%d devices, starting %s): %s", i+1, r.n, batches[i].names[0], note))
@@ -223,13 +229,13 @@ func planDevicesBulk(ctx context.Context, s *fwd.Session, in editSourceInput, cu
 			return nil
 		},
 		verify: func(ctx context.Context) (bool, any, error) {
-			l, _, err := s.Client.ClassicDevices.List(ctx, in.NetworkID)
+			l, _, err := s.API().ClassicDevices.List(ctx, in.NetworkID)
 			if err != nil {
 				return false, nil, err
 			}
 			now := map[string]map[string]any{}
 			for _, d := range l {
-				g, _ := fwd.Generic(d)
+				g, _ := model.Generic(d)
 				if m, ok := g.(map[string]any); ok {
 					now[d.Name] = m
 				}

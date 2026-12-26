@@ -3,7 +3,7 @@
 #   irm https://raw.githubusercontent.com/forwardnetworks/fwdctl/main/install.ps1 | iex
 #
 # With the gh CLI installed and logged in the script uses it; otherwise it downloads over plain HTTPS.
-# $env:FORWARD_SKILLS_VERSION = "v0.1.2"   pin a release (default: the latest)
+# $env:FORWARD_SKILLS_VERSION = "v26.12.1"   pin a release (default: the latest)
 # $env:FORWARD_SKILLS_BIN = "C:\tools"     install directory (default: %LOCALAPPDATA%\Programs\fwdctl)
 $ErrorActionPreference = "Stop"
 

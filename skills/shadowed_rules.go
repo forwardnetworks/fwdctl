@@ -7,8 +7,9 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/modelport"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // check-network-compliance view shadowed_rules: which zone-based firewall rules are covered by an earlier single rule, read from the ACL entries Forward models for each device.
@@ -600,17 +601,17 @@ func findShadowed(rules []*shadowRule) (findings []shadowFinding, tooLarge map[s
 }
 
 // shadowedRules is view shadowed_rules.
-func shadowedRules(ctx context.Context, s *fwd.Session, in complianceInput) (result.Result, error) {
+func shadowedRules(ctx context.Context, s session.Session, in complianceInput) (result.Result, error) {
 	snap, err := resolveSnapshot(ctx, s, in.NetworkID, in.SnapshotID)
 	if err != nil {
 		return result.Result{}, err
 	}
-	cx := fwd.Context(in.NetworkID, snap)
-	if !fwd.IsReady(snap) {
+	cx := modelport.SnapshotContext(in.NetworkID, snap)
+	if !session.IsReady(snap) {
 		return result.NewUnknown(complianceName, "No processed snapshot is available to read the firewall rules from", cx,
 			[]string{"no processed snapshot; nothing was read"}, result.Options{NextActions: []string{"investigate-collection-failure"}})
 	}
-	sid := fwd.SnapshotID(cx)
+	sid := modelport.SnapshotID(cx)
 	counts, _, ctrunc, err := s.RunNQEAll(ctx, in.NetworkID, sid, shadowCountsQuery, maxShadowRows)
 	if err != nil {
 		return result.Result{}, err
@@ -644,7 +645,7 @@ func shadowedRules(ctx context.Context, s *fwd.Session, in complianceInput) (res
 	limits := []string{
 		"only a rule covered by ONE earlier rule is found: a rule covered by the union of several earlier rules is not, so a clean result does not prove no rule is shadowed",
 		"Forward models a rule with several service combinations as several entries that share one name, so a rule is reported only when EVERY one of its entries was analyzed and is covered by earlier entries of other rules; a rule with only some entries covered is counted, not reported",
-		"the comparison uses the layer 3 and 4 match Forward models for an ACL entry (zones, addresses, protocol, ports, ICMP). A firewall rule can also require an application, user, URL category or schedule, which the ACL entries do not carry (device.securityPolicy has them but is EXPERIMENTAL, off by default, and is not read here): an earlier rule with such a condition is narrower than it looks, so a finding is a candidate to confirm in the rule base, not proof",
+		"the comparison uses the layer 3 and 4 match Forward models for an ACL entry (zones, addresses, protocol, ports, ICMP). A firewall rule can also require an application, user, URL category or schedule, which the ACL entries do not carry (device.securityPolicy has them, on by default from Forward 26.12, experimental and off by default through 26.11, and is not read here): an earlier rule with such a condition is narrower than it looks, so a finding is a candidate to confirm in the rule base, not proof",
 		"only zone-based rules are compared (the entry has ingress and egress interfaces). A rule with no zone scope, or whose entry does not say which IP version it matches (every address set empty), is not analyzed: an 'any' rule is typically one of these, and so is an ACL applied separately to interfaces (several of those share one list and cannot be told apart). So an any-to-any rule above others is not detected",
 		"a rule marked over-approximated, a default rule and a rule whose action is not permit or deny are not analyzed",
 		"only vendors whose zone semantics and first-match order were checked are compared (PAN-OS today); the entries of other vendors' devices are counted and skipped, because a position in the list is not first-match order everywhere (FortiOS may be ordered by policy id, an SRX evaluates global policies after zone-pair policies, a Check Point layer does not end at a permit)",
@@ -720,7 +721,7 @@ func shadowedRules(ctx context.Context, s *fwd.Session, in complianceInput) (res
 	shown, omitted := result.Cap(findings, limit, "shadowed rule candidates", "give limit to see more")
 	detail["findings"] = shown
 	opts := result.Options{Limits: limits, Omitted: omitted, NextActions: []string{"inspect-device-files", "verify-change"},
-		Evidence: []result.Evidence{result.NewEvidence(result.EvPolicy, "shadowedRules", fwd.SnapshotIDPtr(snap), detail, scopeLine)}}
+		Evidence: []result.Evidence{result.NewEvidence(result.EvPolicy, "shadowedRules", session.SnapshotIDPtr(snap), detail, scopeLine)}}
 	if len(findings) == 0 {
 		return result.NewUnknown(complianceName, fmt.Sprintf("No rule is covered by earlier rules: %s. That is not proof that no rule is shadowed (see the limits)", scopeLine), cx, limits, opts)
 	}

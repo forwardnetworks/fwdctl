@@ -5,17 +5,17 @@ import (
 	"regexp"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/ports"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
 	"github.com/forwardnetworks/fwdctl/knowledge"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // denialResult explains a Forward 403 (a missing permission or licence) as an unknown result naming the operation, the lowest role that holds it and who can resolve it.
 // Nothing is known to have changed. Skill Run calls it for every skill so a refusal reads the same everywhere.
 func denialResult(skill string, err error, cx result.Context, doing string) (result.Result, bool) {
-	if op, ok := forward.UnlicensedOperation(err); ok {
+	if op, ok := ports.UnlicensedOperation(err); ok {
 		r, _ := result.NewUnknown(skill, fmt.Sprintf("Forward refused %s: the licence does not include %s", doing, op), cx,
 			[]string{"this is a licence limit, not a role: no role grants it; nothing was changed", "resolution: the organization's Forward licence (account team or support)"},
 			result.Options{NextActions: []string{"inspect-access"}})
@@ -24,10 +24,10 @@ func denialResult(skill string, err error, cx result.Context, doing string) (res
 	if r, ok := wordedDenial(skill, err, cx, doing); ok {
 		return r, true
 	}
-	op, ok := forward.MissingPermission(err)
+	op, ok := ports.MissingPermission(err)
 	if !ok {
 		// the other wording of a missing network permission: "No permission for network operation EDIT_CHECKS"
-		if m := denialNetworkPermission.FindStringSubmatch(err.Error()); m != nil && (fwd.Status(err) == 403 || fwd.Status(err) == 401) {
+		if m := denialNetworkPermission.FindStringSubmatch(err.Error()); m != nil && (session.Status(err) == 403 || session.Status(err) == 401) {
 			op, ok = "NetworkOperation."+m[1], true
 		}
 	}
@@ -59,7 +59,7 @@ var (
 )
 
 func wordedDenial(skill string, err error, cx result.Context, doing string) (result.Result, bool) {
-	if fwd.Status(err) != 403 && fwd.Status(err) != 401 {
+	if session.Status(err) != 403 && session.Status(err) != 401 {
 		return result.Result{}, false
 	}
 	msg := err.Error()

@@ -6,12 +6,12 @@ import (
 	"reflect"
 	"sort"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 )
 
 // deviceHolds reads a classic device back against the patch that was sent: every property the patch set must read as sent, and every property it cleared (an explicit null) must be absent or null. The name is checked by
 // finding the device under it. A property the read does not carry at all is reported, not assumed.
-func deviceHolds(d forward.ClassicDevice, patch forward.ClassicDevicePatch) (bool, []string) {
+func deviceHolds(d domain.ClassicDevice, patch domain.ClassicDevicePatch) (bool, []string) {
 	b, err := json.Marshal(patch)
 	if err != nil {
 		return false, []string{"the patch could not be re-read: " + err.Error()}

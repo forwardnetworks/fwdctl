@@ -13,13 +13,15 @@
       "enum": [
         "exits",
         "public_addresses",
-        "trace_sources"
+        "trace_sources",
+        "internet_advertised"
       ],
       "default": "exits",
       "x-values": {
         "exits": "where traffic leaves the network",
         "public_addresses": "public interface IPs",
-        "trace_sources": "good sources for a trace"
+        "trace_sources": "good sources for a trace",
+        "internet_advertised": "are given addresses advertised to the internet, and which prefixes are"
       }
     },
     "vrf": {
@@ -71,6 +73,32 @@
     "snapshot_id": {
       "type": "string",
       "minLength": 1
+    },
+    "advertised": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "view internet_advertised: addresses (IPv4 addresses or CIDRs to answer for), internet_as and not_internet_as (peer AS numbers to class yourself)",
+      "properties": {
+        "addresses": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "internet_as": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          }
+        },
+        "not_internet_as": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          }
+        }
+      }
     }
   }
 }

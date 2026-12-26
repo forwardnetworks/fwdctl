@@ -7,10 +7,11 @@ import (
 	"sort"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/modelport"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const topologyName = "inspect-topology"
@@ -38,7 +39,7 @@ const (
 	maxTopologyLimit     = 200
 )
 
-func inspectTopology(ctx context.Context, s *fwd.Session, raw json.RawMessage) (result.Result, error) {
+func inspectTopology(ctx context.Context, s session.Session, raw json.RawMessage) (result.Result, error) {
 	var in topologyInput
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return result.Result{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
@@ -69,7 +70,7 @@ func inspectTopology(ctx context.Context, s *fwd.Session, raw json.RawMessage) (
 				return result.Result{}, err
 			}
 			if snap == nil {
-				return result.NewUnknown(topologyName, "No processed snapshot is available to compare against", fwd.Context(in.NetworkID, nil),
+				return result.NewUnknown(topologyName, "No processed snapshot is available to compare against", modelport.SnapshotContext(in.NetworkID, nil),
 					[]string{"no processed snapshot; nothing was compared; name the after snapshot with snapshot_id"}, result.Options{NextActions: []string{"inspect-snapshots"}})
 			}
 			after = string(snap.ID)
@@ -84,15 +85,15 @@ func inspectTopology(ctx context.Context, s *fwd.Session, raw json.RawMessage) (
 	if err != nil {
 		return result.Result{}, err
 	}
-	cx := fwd.Context(in.NetworkID, snap)
-	if snap != nil && !fwd.IsReady(snap) {
+	cx := modelport.SnapshotContext(in.NetworkID, snap)
+	if snap != nil && !session.IsReady(snap) {
 		return notReadySnapshot(topologyName, cx, snap, "")
 	}
-	if !fwd.IsReady(snap) {
+	if !session.IsReady(snap) {
 		return result.NewUnknown(topologyName, "No processed snapshot is available to read", cx,
 			[]string{"no processed snapshot; nothing was read"}, result.Options{NextActions: []string{"investigate-collection-failure"}})
 	}
-	sid := fwd.SnapshotID(cx)
+	sid := modelport.SnapshotID(cx)
 	var limits []string
 	if cx.State == "predicted" {
 		limits = append(limits, "read from a predicted snapshot: these rows describe a prediction, not collected state")
@@ -121,8 +122,8 @@ func inspectTopology(ctx context.Context, s *fwd.Session, raw json.RawMessage) (
 		if err != nil {
 			return result.Result{}, err
 		}
-		atlas, _, aerr := s.Client.Locations.AtlasByLocation(ctx, in.NetworkID)
-		placed := map[string]forward.AtlasLocation{}
+		atlas, _, aerr := s.API().Locations.AtlasByLocation(ctx, in.NetworkID)
+		placed := map[string]domain.AtlasLocation{}
 		located := map[string]bool{}
 		for _, a := range atlas {
 			placed[string(a.LocationID)] = a
@@ -208,7 +209,7 @@ func inspectTopology(ctx context.Context, s *fwd.Session, raw json.RawMessage) (
 		}
 		limits = append(limits, ml...)
 	case "zones":
-		zm, _, err := s.Client.Networks.SecurityZones(ctx, in.NetworkID, sid)
+		zm, _, err := s.API().Networks.SecurityZones(ctx, in.NetworkID, sid)
 		if err != nil {
 			return result.Result{}, err
 		}
@@ -259,7 +260,7 @@ func inspectTopology(ctx context.Context, s *fwd.Session, raw json.RawMessage) (
 	}
 	return result.Build(topologyName, result.OK, fmt.Sprintf("%d %s returned (%d match)", end-in.Offset, in.Kind, total), result.Deterministic, cx,
 		result.Options{Limits: limits, Omitted: omitted, NextActions: []string{"investigate-reachability", "inspect-inventory"},
-			Evidence: []result.Evidence{result.NewEvidence(result.EvTopology, "topology", fwd.SnapshotIDPtr(snap), detail, fmt.Sprintf("%s: %d of %d", in.Kind, end-in.Offset, total))}})
+			Evidence: []result.Evidence{result.NewEvidence(result.EvTopology, "topology", session.SnapshotIDPtr(snap), detail, fmt.Sprintf("%s: %d of %d", in.Kind, end-in.Offset, total))}})
 }
 
 // capNames bounds a device list in one row; the count stays exact in device_count.

@@ -4,14 +4,16 @@ import (
 	"bytes"
 	"context"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/fwdctl/session"
+
+	"github.com/forwardnetworks/forward-go-sdk/ports"
 )
 
 // NotFound reports whether Forward answered 404 (no such device, file or snapshot).
-func NotFound(err error) bool { return forwardNotFound(err) }
+func NotFound(err error) bool { return session.NotFound(err) }
 
 // DeviceFiles lists the raw files Forward collected for one device.
-func (s *Session) DeviceFiles(ctx context.Context, networkID, device, snapshotID string) ([]forward.DeviceFile, error) {
+func (s *Session) DeviceFiles(ctx context.Context, networkID, device, snapshotID string) ([]ports.DeviceFile, error) {
 	files, _, err := s.Client.Devices.ListFiles(ctx, networkID, device, snapshotID)
 	if err == nil {
 		s.Annotate(intp(len(files)), false)
@@ -30,13 +32,6 @@ func (s *Session) DeviceFile(ctx context.Context, networkID, device, file, snaps
 	return buf.Bytes(), truncated, err
 }
 
-// FileDiff is one device's changed files between two snapshots.
-type FileDiff struct {
-	Device          string
-	HasConfigChange *bool
-	Files           []forward.DiffFile
-}
-
 // DiffFiles lists which devices' collected files changed between two snapshots. fileType is CONFIG, STATE, CUSTOM or "".
 func (s *Session) DiffFiles(ctx context.Context, before, after, fileType string) ([]FileDiff, error) {
 	list, _, err := s.Client.Diffs.Files(ctx, before, after, fileType)
@@ -50,3 +45,6 @@ func (s *Session) DiffFiles(ctx context.Context, before, after, fileType string)
 	s.Annotate(intp(len(out)), false)
 	return out, nil
 }
+
+// FileDiff is session.FileDiff.
+type FileDiff = session.FileDiff

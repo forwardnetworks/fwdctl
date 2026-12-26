@@ -8,34 +8,36 @@ import (
 	"strings"
 	"time"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/model"
+	"github.com/forwardnetworks/fwdctl/modelport"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const blastRadiusName = verifyChangeName
 
-func analyzeBlastRadius(ctx context.Context, s *fwd.Session, raw json.RawMessage) (result.Result, error) {
+func analyzeBlastRadius(ctx context.Context, s session.Session, raw json.RawMessage) (result.Result, error) {
 	var in changeInput
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return result.Result{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
 	}
 	rc, err := resolveChange(ctx, s, in)
 	if err == errNoSelector {
-		return result.NewError(blastRadiusName, err.Error(), fwd.Context(in.NetworkID, nil)), nil
+		return result.NewError(blastRadiusName, err.Error(), modelport.SnapshotContext(in.NetworkID, nil)), nil
 	}
 	if err != nil {
 		return result.Result{}, err
 	}
-	cx := fwd.Context(in.NetworkID, rc.After)
+	cx := modelport.SnapshotContext(in.NetworkID, rc.After)
 	limits := append([]string(nil), rc.Limits...)
-	if rc.BeforeID == "" || !fwd.IsReady(rc.Before) || !fwd.IsReady(rc.After) {
+	if rc.BeforeID == "" || !session.IsReady(rc.Before) || !session.IsReady(rc.After) {
 		if len(limits) == 0 {
 			limits = []string{"a snapshot is missing or not processed; nothing was compared"}
 		}
 		return result.NewUnknown(blastRadiusName, "There is nothing to compare, so the extent of the change is unknown", cx, limits, result.Options{})
 	}
-	afterID := fwd.SnapshotID(cx)
-	sid := fwd.SnapshotIDPtr(rc.After)
+	afterID := modelport.SnapshotID(cx)
+	sid := session.SnapshotIDPtr(rc.After)
 	var evidence []result.Evidence
 	var touched, incomplete []string
 	measured := false
@@ -44,7 +46,7 @@ func analyzeBlastRadius(ctx context.Context, s *fwd.Session, raw json.RawMessage
 	if err != nil {
 		return result.Result{}, err
 	}
-	var complete []fwd.AreaCount
+	var complete []model.AreaCount
 	for _, c := range counts {
 		if c.Unavailable || !c.Complete {
 			incomplete = append(incomplete, c.Area)
@@ -183,7 +185,7 @@ const (
 	maxACLRulesShown   = 30
 )
 
-func aclCount(complete []fwd.AreaCount) int64 {
+func aclCount(complete []model.AreaCount) int64 {
 	for _, c := range complete {
 		if c.Area == "acl" {
 			return c.Count
@@ -195,7 +197,7 @@ func aclCount(complete []fwd.AreaCount) int64 {
 // aclChangeEvidence adds what the acl count alone cannot say. Without a device: the devices whose ACLs changed (the most changed first, capped) with their added, deleted and
 // modified rule counts. With one: that device's changed rules, each with its action, name, where it applies, its match conditions and the config lines it came from.
 // A failure to read either is a limit, never a failed result: the counts above still stand.
-func aclChangeEvidence(ctx context.Context, s *fwd.Session, beforeID, afterID, device string, snapshot *string) ([]result.Evidence, []string) {
+func aclChangeEvidence(ctx context.Context, s session.Session, beforeID, afterID, device string, snapshot *string) ([]result.Evidence, []string) {
 	if device == "" {
 		devs, err := s.ACLChangedDevices(ctx, beforeID, afterID)
 		if err != nil {
@@ -217,7 +219,7 @@ func aclChangeEvidence(ctx context.Context, s *fwd.Session, beforeID, afterID, d
 	if err != nil {
 		return nil, []string{"the changed ACL rules of " + device + " could not be read: " + err.Error()}
 	}
-	view := func(r *fwd.ACLRule) map[string]any {
+	view := func(r *model.ACLRule) map[string]any {
 		if r == nil {
 			return nil
 		}

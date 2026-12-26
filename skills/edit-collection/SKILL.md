@@ -8,6 +8,7 @@ metadata:
   summary: "start or stop a collection"
   maturity: "3"
   class: write
+  placement: "outside_reach"
   effect: "network"
   secrets: "false"
   reversible: "false"

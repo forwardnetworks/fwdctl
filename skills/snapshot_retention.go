@@ -4,16 +4,16 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const defaultRetentionRows = 20
 
 // snapshotRetention is inspect-snapshots with retention: how Forward thins this network's snapshots (per age band: keep all, or one per day, week, month or quarter) and the
 // snapshots the next cleanup pass would delete. It reads and previews only: the SDK exposes no way to run the cleanup from here.
-func snapshotRetention(ctx context.Context, s *fwd.Session, in inspectSnapshotsInput, cx result.Context) (result.Result, error) {
-	pol, _, err := s.Client.Networks.GetSnapshotRetentionPolicy(ctx, in.NetworkID)
+func snapshotRetention(ctx context.Context, s session.Session, in inspectSnapshotsInput, cx result.Context) (result.Result, error) {
+	pol, _, err := s.API().Networks.GetSnapshotRetentionPolicy(ctx, in.NetworkID)
 	if err != nil {
 		return accessError(err, cx, "read the snapshot retention policy")
 	}
@@ -23,7 +23,7 @@ func snapshotRetention(ctx context.Context, s *fwd.Session, in inspectSnapshotsI
 	if pol.Enabled {
 		finding = fmt.Sprintf("snapshot thinning is on: last week %s, last month %s, last quarter %s, last year %s, older %s", pol.LastWeek, pol.LastMonth, pol.LastQuarter, pol.LastYear, pol.Older)
 	}
-	if prev, _, perr := s.Client.Networks.PreviewSnapshotRetention(ctx, in.NetworkID); perr != nil {
+	if prev, _, perr := s.API().Networks.PreviewSnapshotRetention(ctx, in.NetworkID); perr != nil {
 		limits = append(limits, "what the next cleanup would delete could not be read (the preview needs the DELETE_SNAPSHOT permission, even though it deletes nothing): "+perr.Error())
 	} else {
 		n := in.Limit

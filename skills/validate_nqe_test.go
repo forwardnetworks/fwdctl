@@ -29,6 +29,9 @@ func TestValidateNQERowsAreOKWithABoundedSample(t *testing.T) {
 	if d["rows"] != int64(40) && d["rows"] != float64(40) && d["rows"] != 40 {
 		t.Errorf("rows = %v (%T)", d["rows"], d["rows"])
 	}
+	if !strings.Contains(r.Finding, "40 row(s) (2 shown from offset 0; page with offset, at most 200 a call)") {
+		t.Errorf("a capped sample is not said in the finding: %s", r.Finding)
+	}
 	if got := len(d["sample"].([]map[string]any)); got != 2 {
 		t.Errorf("sample = %d rows", got)
 	}

@@ -8,7 +8,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/cliport"
 )
 
 // completeNetworks offers the networks the login can see ("id<TAB>name"), so `--network <TAB>` works. It needs a working login and quietly offers nothing without one: a completion
@@ -59,7 +59,7 @@ func (a *app) completeSnapshots(cmd *cobra.Command, args []string, toComplete st
 }
 
 // completionSession applies the connection (flags, environment, saved login) and opens a session, or returns nil.
-func (a *app) completionSession() *fwd.Session {
+func (a *app) completionSession() cliport.Session {
 	if err := applyConnectionOptions(a.conn); err != nil {
 		return nil
 	}

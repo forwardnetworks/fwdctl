@@ -84,6 +84,27 @@
    "note": "[view trace_sources]"
   },
   {
+   "query": "Is 198.19.217.0/24 advertised to the internet?",
+   "should_trigger": true,
+   "expected_behavior": [
+    "inspect-edge (view internet_advertised) with advertised.addresses"
+   ],
+   "note": "[view internet_advertised]"
+  },
+  {
+   "query": "Which prefixes do we announce to our internet providers, and from which routers?",
+   "should_trigger": true,
+   "expected_behavior": [
+    "inspect-edge (view internet_advertised)"
+   ],
+   "note": "[view internet_advertised]"
+  },
+  {
+   "query": "What does wan1 advertise to its neighbor 198.19.241.29?",
+   "should_trigger": false,
+   "note": "inspect-bgp-neighbors, advertised (one session)"
+  },
+  {
    "query": "Can 10.1.1.5 reach 10.2.2.2 on tcp 443?",
    "should_trigger": false,
    "note": "investigate-reachability"

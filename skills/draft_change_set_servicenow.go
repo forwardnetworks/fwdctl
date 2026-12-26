@@ -3,14 +3,13 @@ package skills
 import (
 	"context"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // ServiceNow change requests of a Predict change set: edit-change-set lifecycle raise_change_request, attach_to_change_request and
@@ -25,16 +24,16 @@ const serviceNowChangeRequestLimit = "ServiceNow change requests: Forward has no
 // serviceNowAttachmentTypes are the file types Forward accepts on a change request (it answers 400 for others).
 var serviceNowAttachmentTypes = map[string]bool{".png": true, ".jpg": true, ".jpeg": true, ".pdf": true, ".xlsx": true, ".docx": true, ".csv": true}
 
-func checkAttachmentFile(path string) error {
+func checkAttachmentFile(h session.Host, path string) error {
 	ext := strings.ToLower(filepath.Ext(path))
 	if !serviceNowAttachmentTypes[ext] {
 		return fmt.Errorf("lifecycle.path %s: Forward accepts only png, jpg, jpeg, pdf, xlsx, docx and csv attachments", path)
 	}
-	fi, err := os.Stat(path)
+	fi, err := h.Stat(path)
 	if err != nil {
 		return fmt.Errorf("lifecycle.path %s cannot be read: %v", path, err)
 	}
-	if fi.IsDir() || fi.Size() == 0 || fi.Size() > forward.ServiceNowMaxAttachmentBytes {
+	if fi.IsDir() || fi.Size() == 0 || fi.Size() > domain.ServiceNowMaxAttachmentBytes {
 		return fmt.Errorf("lifecycle.path %s: an attachment is a file of 1 byte to 25 MB", path)
 	}
 	return nil
@@ -46,8 +45,8 @@ type changeRequestPlan struct {
 }
 
 // linkedRequests reads the change requests the change set summary lists (number and sys id).
-func linkedRequests(ctx context.Context, s *fwd.Session, networkID, changeSetID string) ([]forward.ServiceNowChangeRequestRef, error) {
-	sum, _, err := s.Client.Predict.GetChangeSetSummary(ctx, networkID, changeSetID)
+func linkedRequests(ctx context.Context, s session.Session, networkID, changeSetID string) ([]domain.ServiceNowChangeRequestRef, error) {
+	sum, _, err := s.API().Predict.GetChangeSetSummary(ctx, networkID, changeSetID)
 	if err != nil {
 		return nil, err
 	}
@@ -57,7 +56,7 @@ func linkedRequests(ctx context.Context, s *fwd.Session, networkID, changeSetID 
 	return sum.ServiceNowChangeRequests, nil
 }
 
-func refRows(refs []forward.ServiceNowChangeRequestRef) []map[string]any {
+func refRows(refs []domain.ServiceNowChangeRequestRef) []map[string]any {
 	rows := make([]map[string]any, 0, len(refs))
 	for _, r := range refs {
 		rows = append(rows, map[string]any{"number": r.Number, "sys_id": r.SysID})
@@ -65,7 +64,7 @@ func refRows(refs []forward.ServiceNowChangeRequestRef) []map[string]any {
 	return rows
 }
 
-func hasRef(refs []forward.ServiceNowChangeRequestRef, sysID string) bool {
+func hasRef(refs []domain.ServiceNowChangeRequestRef, sysID string) bool {
 	for _, r := range refs {
 		if r.SysID == sysID {
 			return true
@@ -74,7 +73,7 @@ func hasRef(refs []forward.ServiceNowChangeRequestRef, sysID string) bool {
 	return false
 }
 
-func changeRequestRow(cr *forward.ServiceNowChangeRequest) map[string]any {
+func changeRequestRow(cr *domain.ServiceNowChangeRequest) map[string]any {
 	atts := make([]map[string]any, 0, len(cr.Attachments))
 	for _, a := range cr.Attachments {
 		atts = append(atts, map[string]any{"file_name": a.FileName, "file_sys_id": a.FileSysID})
@@ -85,7 +84,7 @@ func changeRequestRow(cr *forward.ServiceNowChangeRequest) map[string]any {
 
 // changeRequestOp plans one of the three change-request ops. It reads the change set's linked requests (and, to raise, whether the org has
 // ServiceNow set up) in the dry run too. A non-nil result is a refusal: nothing was or will be sent.
-func changeRequestOp(ctx context.Context, s *fwd.Session, in draftChangeSetInput, op string, ch *result.Change, before map[string]any, cx result.Context) (changeRequestPlan, *result.Result, error) {
+func changeRequestOp(ctx context.Context, s session.Session, in draftChangeSetInput, op string, ch *result.Change, before map[string]any, cx result.Context) (changeRequestPlan, *result.Result, error) {
 	l, id := in.Lifecycle, in.ChangeSetID
 	mode := result.ModeDryRun
 	if in.Apply {
@@ -114,7 +113,7 @@ func changeRequestOp(ctx context.Context, s *fwd.Session, in draftChangeSetInput
 	switch op {
 	case "raise_change_request":
 		cr := l.ChangeRequest
-		sn, configured, _, err := s.Client.Integrations.GetServiceNow(ctx)
+		sn, configured, _, err := s.API().Integrations.GetServiceNow(ctx)
 		switch {
 		case err == nil && !configured:
 			return refuse(result.Failed, fmt.Sprintf("Refused, nothing was sent: this organization has no ServiceNow integration, so Forward cannot raise a change request for change set %s", id),
@@ -127,12 +126,12 @@ func changeRequestOp(ctx context.Context, s *fwd.Session, in draftChangeSetInput
 		case err != nil:
 			before["servicenow"] = "whether the org has ServiceNow set up could not be read (" + err.Error() + "); Forward refuses the request if it has none"
 		}
-		input := forward.ServiceNowChangeRequestInput{Summary: strings.TrimSpace(cr.Summary), Details: strings.TrimSpace(cr.Details), Impact: cr.Impact, Priority: cr.Priority, WorkNotes: strings.TrimSpace(cr.WorkNotes)}
+		input := domain.ServiceNowChangeRequestInput{Summary: strings.TrimSpace(cr.Summary), Details: strings.TrimSpace(cr.Details), Impact: cr.Impact, Priority: cr.Priority, WorkNotes: strings.TrimSpace(cr.WorkNotes)}
 		ch.Action, ch.Target = "raise_servicenow_change_request", ch.Target+", ServiceNow"
 		ch.After = map[string]any{"summary": input.Summary, "details": input.Details, "impact": input.Impact, "priority": firstNonEmpty(input.Priority, "(ServiceNow's default)"), "work_notes": input.WorkNotes}
 		ch.Undo = "none from Forward or here: the request is a ticket in the org's ServiceNow, so cancel it there (its number and URL are in the result); Forward has no route to unlink it from the change set"
 		return changeRequestPlan{verb: "raise a ServiceNow change request for", do: func() (any, error) {
-			got, _, e := s.Client.Integrations.CreateChangeSetChangeRequest(ctx, in.NetworkID, id, input)
+			got, _, e := s.API().Integrations.CreateChangeSetChangeRequest(ctx, in.NetworkID, id, input)
 			if e != nil {
 				// Forward creates the ticket before it links it, so a failure may still have left one: report any request linked since.
 				if rerr == nil {
@@ -163,13 +162,13 @@ func changeRequestOp(ctx context.Context, s *fwd.Session, in draftChangeSetInput
 				"verify-change view history lists the change set's requests and their sys ids")
 		}
 		name := filepath.Base(l.Path)
-		fi, ferr := os.Stat(l.Path)
+		fi, ferr := s.Host().Stat(l.Path)
 		if ferr != nil {
 			return refuse(result.Failed, fmt.Sprintf("Refused, nothing was sent: %s cannot be read (%v)", l.Path, ferr))
 		}
 		priorIDs := map[string]bool{}
 		priorKnown := false
-		if cur, _, e := s.Client.Integrations.GetChangeSetChangeRequest(ctx, in.NetworkID, id, l.SysID); e == nil && cur != nil {
+		if cur, _, e := s.API().Integrations.GetChangeSetChangeRequest(ctx, in.NetworkID, id, l.SysID); e == nil && cur != nil {
 			before["change_request"] = changeRequestRow(cur)
 			priorKnown = true
 			for _, a := range cur.Attachments {
@@ -180,20 +179,20 @@ func changeRequestOp(ctx context.Context, s *fwd.Session, in draftChangeSetInput
 		}
 		ch.Action, ch.Target = "attach_to_servicenow_change_request", ch.Target+", ServiceNow change request "+l.SysID
 		ch.After = map[string]any{"file_name": name, "bytes": fi.Size()}
-		if len(name) > forward.ServiceNowMaxAttachmentFileName {
+		if len(name) > domain.ServiceNowMaxAttachmentFileName {
 			ch.After.(map[string]any)["note"] = "Forward shortens a file name past 100 characters"
 		}
 		ch.Undo = "none from Forward or here: remove the attachment in ServiceNow"
 		return changeRequestPlan{verb: "attach " + name + " to ServiceNow change request " + l.SysID + " of", do: func() (any, error) {
-			content, e := os.ReadFile(l.Path)
+			content, e := s.Host().ReadFile(l.Path)
 			if e != nil {
 				return nil, e
 			}
-			if _, e = s.Client.Integrations.AttachToChangeSetChangeRequest(ctx, in.NetworkID, id, l.SysID, name, content); e != nil {
+			if _, e = s.API().Integrations.AttachToChangeSetChangeRequest(ctx, in.NetworkID, id, l.SysID, name, content); e != nil {
 				return nil, e
 			}
 			out := map[string]any{"file_name": name, "bytes": len(content)}
-			if cur, _, ge := s.Client.Integrations.GetChangeSetChangeRequest(ctx, in.NetworkID, id, l.SysID); ge == nil && cur != nil {
+			if cur, _, ge := s.API().Integrations.GetChangeSetChangeRequest(ctx, in.NetworkID, id, l.SysID); ge == nil && cur != nil {
 				out["change_request"] = changeRequestRow(cur)
 				// A new attachment is one whose file_sys_id was not there before; without the earlier list, fall back to the name.
 				seen := false
@@ -202,7 +201,7 @@ func changeRequestOp(ctx context.Context, s *fwd.Session, in draftChangeSetInput
 					case priorKnown && !priorIDs[a.FileSysID]:
 						seen = true
 						out["file_sys_id"] = a.FileSysID
-					case !priorKnown && (a.FileName == name || len(name) > forward.ServiceNowMaxAttachmentFileName && strings.HasPrefix(name, strings.TrimSuffix(a.FileName, filepath.Ext(a.FileName)))):
+					case !priorKnown && (a.FileName == name || len(name) > domain.ServiceNowMaxAttachmentFileName && strings.HasPrefix(name, strings.TrimSuffix(a.FileName, filepath.Ext(a.FileName)))):
 						seen = true
 					}
 				}
@@ -221,17 +220,17 @@ func changeRequestOp(ctx context.Context, s *fwd.Session, in draftChangeSetInput
 		ch.Before, ch.After = map[string]any{"path": l.Path, "exists": false}, map[string]any{"path": l.Path, "change_request_sys_id": l.SysID, "file_sys_id": l.FileSysID}
 		ch.Reversible, ch.Undo = true, "delete the file; nothing in Forward or ServiceNow changes (Forward records the download in its audit log)"
 		return changeRequestPlan{verb: "download attachment " + l.FileSysID + " of ServiceNow change request " + l.SysID + " of", do: func() (any, error) {
-			f, e := os.OpenFile(l.Path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+			f, e := s.Host().CreateExclusive(l.Path)
 			if e != nil {
 				return nil, e
 			}
 			cw := &countWriter{w: f}
-			_, e = s.Client.Integrations.DownloadChangeSetChangeRequestAttachment(ctx, in.NetworkID, id, l.SysID, l.FileSysID, cw)
+			_, e = s.API().Integrations.DownloadChangeSetChangeRequestAttachment(ctx, in.NetworkID, id, l.SysID, l.FileSysID, cw)
 			if ce := f.Close(); e == nil {
 				e = ce
 			}
 			if e != nil {
-				os.Remove(l.Path)
+				f.Discard()
 				return nil, e
 			}
 			return map[string]any{"path": l.Path, "bytes": cw.n}, nil
@@ -254,7 +253,7 @@ func (c *countWriter) Write(p []byte) (int, error) {
 // through Forward (state, URL, attachments). At most maxChangeRequestReads are read; the rest are listed by number only.
 const maxChangeRequestReads = 10
 
-func changeRequestDetails(ctx context.Context, s *fwd.Session, networkID, changeSetID string, refs []forward.ServiceNowChangeRequestRef) ([]map[string]any, []string) {
+func changeRequestDetails(ctx context.Context, s session.Session, networkID, changeSetID string, refs []domain.ServiceNowChangeRequestRef) ([]map[string]any, []string) {
 	rows := make([]map[string]any, 0, len(refs))
 	var limits []string
 	failed := 0
@@ -265,7 +264,7 @@ func changeRequestDetails(ctx context.Context, s *fwd.Session, networkID, change
 			rows = append(rows, row)
 			continue
 		}
-		cr, _, err := s.Client.Integrations.GetChangeSetChangeRequest(ctx, networkID, changeSetID, r.SysID)
+		cr, _, err := s.API().Integrations.GetChangeSetChangeRequest(ctx, networkID, changeSetID, r.SysID)
 		if err != nil || cr == nil {
 			failed++
 			if err != nil {

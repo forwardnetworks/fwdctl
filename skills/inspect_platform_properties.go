@@ -6,32 +6,32 @@ import (
 	"sort"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
 	"github.com/forwardnetworks/fwdctl/knowledge"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // orgPropertyRows is the org_properties area of inspect-platform: every property the appserver defines for one organization, with its effective value and where that value comes
 // from. Forward exposes no route for the compiled default, so source "compiled_default" means "not set on the org and not a global override", and the value itself is the default.
-func orgPropertyRows(ctx context.Context, s *fwd.Session, in inspectPlatformInput) ([]any, []string, error) {
+func orgPropertyRows(ctx context.Context, s session.Session, in inspectPlatformInput) ([]any, []string, error) {
 	orgID, lim, err := resolveOrgID(ctx, s, in)
 	if err != nil {
 		return nil, lim, err
 	}
-	cat, _, err := s.Client.Properties.DescribeOrganization(ctx, orgID)
+	cat, _, err := s.PropertiesDescribeOrganization(ctx, orgID)
 	if err != nil {
 		return nil, lim, err
 	}
 	var rows []any
-	if v, _, verr := s.Client.Version.Get(ctx); verr == nil && v != nil {
+	if v, _, verr := s.API().Version.Get(ctx); verr == nil && v != nil {
 		rows = append(rows, map[string]any{"row": "build", "name": "appserver_build", "build": v.Build, "release": v.Release, "version": v.Version, "org_id": orgID})
 	} else {
 		lim = append(lim, fmt.Sprintf("the appserver build was not read (GET /api/version: %v)", verr))
 	}
 	global := map[string]bool{}
 	globalKnown := false
-	if g, _, gerr := s.Client.Properties.Global(ctx, forward.PropertyFilterConfigured); gerr == nil {
+	if g, _, gerr := s.API().Properties.Global(ctx, domain.PropertyFilterConfigured); gerr == nil {
 		globalKnown = true
 		for k := range g {
 			global[strings.ToUpper(strings.TrimSpace(string(k)))] = true
@@ -40,7 +40,7 @@ func orgPropertyRows(ctx context.Context, s *fwd.Session, in inspectPlatformInpu
 		lim = append(lim, fmt.Sprintf("global overrides were not read (%v), so a property not set on the organization is reported as global_or_compiled_default", gerr))
 	}
 	release := ""
-	if v, _, verr := s.Client.Version.Get(ctx); verr == nil && v != nil {
+	if v, _, verr := s.API().Version.Get(ctx); verr == nil && v != nil {
 		release = releaseOf(firstNonEmpty(v.Release, v.Version))
 	}
 	for _, p := range cat.Properties {
@@ -58,9 +58,9 @@ func orgPropertyRows(ctx context.Context, s *fwd.Session, in inspectPlatformInpu
 		switch {
 		case p.Configured:
 			m["source"], m["org_value"] = "org", p.ConfiguredValue
-		case cat.LayersErr == nil && p.Layer == forward.PropertyLayerGlobal:
+		case cat.LayersErr == nil && p.Layer == domain.PropertyLayerGlobal:
 			m["source"] = "global_override"
-		case cat.LayersErr == nil && p.Layer == forward.PropertyLayerCompiled:
+		case cat.LayersErr == nil && p.Layer == domain.PropertyLayerCompiled:
 			m["source"] = "compiled_default"
 		case !globalKnown:
 			m["source"] = "global_or_compiled_default"
@@ -103,7 +103,7 @@ func orgPropertyRows(ctx context.Context, s *fwd.Session, in inspectPlatformInpu
 }
 
 // resolveOrgID takes org_id, else the organization of network_id, else the one organization this login can see.
-func resolveOrgID(ctx context.Context, s *fwd.Session, in inspectPlatformInput) (string, []string, error) {
+func resolveOrgID(ctx context.Context, s session.Session, in inspectPlatformInput) (string, []string, error) {
 	switch {
 	case in.OrgID != "":
 		return in.OrgID, nil, nil
@@ -122,7 +122,7 @@ func resolveOrgID(ctx context.Context, s *fwd.Session, in inspectPlatformInput) 
 		}
 		return "", nil, fmt.Errorf("%w: network %s is not visible to this login: give org_id", ErrInvalidInput, in.NetworkID)
 	}
-	orgs, _, err := s.Client.Organizations.List(ctx)
+	orgs, _, err := s.API().Organizations.List(ctx)
 	if err != nil {
 		return "", nil, err
 	}
@@ -135,7 +135,7 @@ func resolveOrgID(ctx context.Context, s *fwd.Session, in inspectPlatformInput) 
 // orgPropertyOverrides is area org_properties with view overrides: ONE property (name) and the value every organization this login can see
 // overrides it to (Forward support: a support login sees the organizations it supports, a Forward administrator all). An organization not
 // listed has no override and takes the default.
-func orgPropertyOverrides(ctx context.Context, s *fwd.Session, in inspectPlatformInput) ([]any, []string, error) {
+func orgPropertyOverrides(ctx context.Context, s session.Session, in inspectPlatformInput) ([]any, []string, error) {
 	prop := strings.ToUpper(strings.TrimSpace(in.Name))
 	if prop == "" {
 		return nil, nil, fmt.Errorf("%w: view overrides reads one property across organizations: give name (the property, such as COPY_CREDENTIALS)", ErrInvalidInput)
@@ -143,7 +143,7 @@ func orgPropertyOverrides(ctx context.Context, s *fwd.Session, in inspectPlatfor
 	if in.OrgID != "" || in.NetworkID != "" {
 		return nil, nil, fmt.Errorf("%w: view overrides reads every organization this login can see; it takes no org_id or network_id", ErrInvalidInput)
 	}
-	over, _, err := s.Client.Properties.OrganizationOverrides(ctx, forward.OrgProperty(prop))
+	over, _, err := s.API().Properties.OrganizationOverrides(ctx, domain.OrgProperty(prop))
 	if err != nil {
 		return nil, nil, err
 	}

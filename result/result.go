@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/forwardnetworks/fwdctl/model"
 )
 
 const SchemaID = "forward-skills/skill-result/v1"
@@ -43,10 +45,15 @@ const (
 	EvPredict    = "predict"
 	EvTopology   = "topology"
 	EvPolicy     = "policy"
+	// EvIntent is what a person or a system says should hold, as against the observed kinds above. It always names its author (a system and a reference),
+	// and a result whose only evidence is intent cannot be ok.
+	EvIntent = "intent"
 )
 
 var evidenceKinds = map[string]bool{EvPath: true, EvNQE: true, EvConfig: true, EvState: true,
-	EvCollection: true, EvPredict: true, EvTopology: true, EvPolicy: true}
+	EvCollection: true, EvPredict: true, EvTopology: true, EvPolicy: true, EvIntent: true}
+
+var errorCode = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`)
 
 var skillName = regexp.MustCompile(`^[a-z][a-z0-9-]{1,62}$`)
 
@@ -54,6 +61,10 @@ var skillName = regexp.MustCompile(`^[a-z][a-z0-9-]{1,62}$`)
 type Source struct {
 	Operation  string  `json:"operation"`
 	SnapshotID *string `json:"snapshot_id"`
+	// System and Reference say where a read that is not Forward's came from: the system (for example kairos, datum) and what that system calls the read
+	// (a transaction, a check id). Reference needs System. Operation then names the system's operation.
+	System    string `json:"system,omitempty"`
+	Reference string `json:"reference,omitempty"`
 }
 
 // Evidence is one cited fact.
@@ -73,17 +84,13 @@ type Context struct {
 	SnapshotID   *string `json:"snapshot_id"`
 	SnapshotTime *string `json:"snapshot_time"`
 	State        string  `json:"state,omitempty"` // current | historical | predicted
+	// System and Reference say where the result as a whole was read from when it was not Forward (see Source). Reference needs System.
+	System    string `json:"system,omitempty"`
+	Reference string `json:"reference,omitempty"`
 }
 
 // Operation is one Forward call the skill made, for audit and API-gap analysis.
-type Operation struct {
-	Operation  string  `json:"operation"`
-	Status     int     `json:"status"`
-	Bytes      int     `json:"bytes,omitempty"`
-	Rows       *int    `json:"rows"`
-	Truncated  bool    `json:"truncated"`
-	DurationMS float64 `json:"duration_ms,omitempty"`
-}
+type Operation = model.Operation
 
 // Result is the envelope.
 type Result struct {
@@ -107,6 +114,29 @@ type Result struct {
 	// ErrorKind is set only on an error result: the machine-readable reason the run could not complete (refused, invalid_input, auth, forbidden,
 	// not_found, rate_limited, timeout, tls, connection, upstream, rejected, other; see fwd.ErrorKind). The finding says the same in words.
 	ErrorKind string `json:"error_kind,omitempty"`
+	// Error is the structured form of the failure, for status error only. When both are set, Error.Code is the finer reason.
+	Error *ErrorDetail `json:"error,omitempty"`
+	// Links open the objects this result names in the Forward UI, through the route table (a link read from Forward's source says so in its basis). skills.Run fills them.
+	Links []Link `json:"links,omitempty"`
+	// Names are the objects a skill declares it names (a saved query, a path search, a check), for skills.Run to link. Not serialised.
+	Names []model.UIRef `json:"-"`
+}
+
+// Link is one Forward UI page: what it shows and its URL.
+type Link struct {
+	Kind string `json:"kind"`
+	URL  string `json:"url"`
+	// Basis is "source" when the route was read from Forward's UI source and nobody has opened it on a live Forward; omitted for an opened route.
+	Basis string `json:"basis,omitempty"`
+}
+
+// ErrorDetail says what went wrong in a form a caller can act on without reading the finding.
+type ErrorDetail struct {
+	Code      string `json:"code"` // a kebab-case word, required
+	Message   string `json:"message,omitempty"`
+	Hint      string `json:"hint,omitempty"`  // what to try next
+	Field     string `json:"field,omitempty"` // the input at fault, when one is
+	Retryable bool   `json:"retryable"`
 }
 
 // Modes of a skill that writes.
@@ -128,6 +158,8 @@ type Change struct {
 	// skill that makes one must be dry-run by default and name it in its finding.
 	Reversible bool   `json:"reversible"`
 	Undo       string `json:"undo,omitempty"`
+	// IdempotencyKey identifies the operation, so a caller can see that two results of a retried write are the same one. It never changes validity.
+	IdempotencyKey string `json:"idempotency_key,omitempty"`
 }
 
 // Validate returns every violated invariant; empty means valid.
@@ -155,6 +187,17 @@ func (r Result) Validate() []string {
 	case Deterministic, Inferred, NoBasis:
 	default:
 		add("confidence: %q is not one of deterministic, inferred, unknown", r.Confidence)
+	}
+	if r.Error != nil {
+		if r.Status != Error {
+			add("error: set on a %s result; it belongs only to status error", r.Status)
+		}
+		if !errorCode.MatchString(r.Error.Code) {
+			add("error.code: %q is not a kebab-case word (required)", r.Error.Code)
+		}
+	}
+	if r.Context.Reference != "" && r.Context.System == "" {
+		add("context.reference: %q needs context.system", r.Context.Reference)
 	}
 	if r.Evidence == nil || r.NextActions == nil || r.Limits == nil {
 		add("evidence, next_actions and limits must be arrays, not null")
@@ -197,6 +240,12 @@ func (r Result) Validate() []string {
 		if e.Detail == nil {
 			add("evidence[%d].detail: required", i)
 		}
+		if e.Source.Reference != "" && e.Source.System == "" {
+			add("evidence[%d].source.reference: %q needs source.system", i, e.Source.Reference)
+		}
+		if e.Type == EvIntent && (e.Source.System == "" || e.Source.Reference == "") {
+			add("evidence[%d]: an intent item must name both source.system and source.reference (intent without an author is a claim)", i)
+		}
 	}
 	for i, o := range r.Omitted {
 		if p := o.validate(); p != "" {
@@ -217,6 +266,9 @@ func (r Result) Validate() []string {
 	case OK, Failed:
 		if len(r.Evidence) == 0 {
 			add("status %s needs at least one evidence item", r.Status)
+		}
+		if r.Status == OK && len(r.Evidence) > 0 && allIntent(r.Evidence) {
+			add("status ok cannot rest on intent alone: intent says what should hold, not what does")
 		}
 		if r.Confidence == NoBasis {
 			add("status %s needs a confidence of deterministic or inferred", r.Status)
@@ -291,6 +343,15 @@ func NewEvidence(kind, operation string, snapshotID *string, detail map[string]a
 		detail = map[string]any{}
 	}
 	return Evidence{Type: kind, Source: Source{Operation: operation, SnapshotID: snapshotID}, Detail: detail, Summary: summary}
+}
+
+func allIntent(e []Evidence) bool {
+	for _, x := range e {
+		if x.Type != EvIntent {
+			return false
+		}
+	}
+	return true
 }
 
 func nonNil(e []Evidence) []Evidence {

@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/ports"
 )
 
 // fakeClock advances only when the wait sleeps, so a two-hour wait runs instantly.
@@ -25,21 +25,21 @@ func runWait(t *testing.T, seq []any, want, adv string, timeout time.Duration) (
 	t.Helper()
 	clk := &fakeClock{t: time.Unix(1_000_000, 0)}
 	i := 0
-	get := func(context.Context) (*forward.Snapshot, error) {
+	get := func(context.Context) (*ports.Snapshot, error) {
 		v := seq[min(i, len(seq)-1)]
 		i++
 		if err, ok := v.(error); ok {
 			return nil, err
 		}
-		return v.(*forward.Snapshot), nil
+		return v.(*ports.Snapshot), nil
 	}
 	var out, errb bytes.Buffer
 	code := waitForSnapshot(context.Background(), get, nil, "s1", want, adv, timeout, time.Minute, clk.sleep, clk.now, &out, &errb)
 	return code, out.String(), errb.String()
 }
 
-func snap(state, adv string) *forward.Snapshot {
-	return &forward.Snapshot{State: state, AdvancedReachabilityState: adv}
+func snap(state, adv string) *ports.Snapshot {
+	return &ports.Snapshot{State: state, AdvancedReachabilityState: adv}
 }
 
 func TestWaitReachesProcessedThenAdvancedReachability(t *testing.T) {
@@ -169,21 +169,21 @@ func TestNqeRunRetriesAGatewayErrorOnlyWhenAskedAndRecordsTheAttempts(t *testing
 	}
 }
 
-func coll(status string) *forward.Collector {
-	return &forward.Collector{ID: "C9", Name: "lab", Username: "collector-ab12", ConnectionStatus: status}
+func coll(status string) *ports.Collector {
+	return &ports.Collector{ID: "C9", Name: "lab", Username: "collector-ab12", ConnectionStatus: status}
 }
 
 func runWaitCollector(t *testing.T, seq []any, timeout time.Duration) (int, string, string) {
 	t.Helper()
 	clk := &fakeClock{t: time.Unix(1_000_000, 0)}
 	i := 0
-	get := func(context.Context) (*forward.Collector, error) {
+	get := func(context.Context) (*ports.Collector, error) {
 		v := seq[min(i, len(seq)-1)]
 		i++
 		if err, ok := v.(error); ok {
 			return nil, err
 		}
-		c, _ := v.(*forward.Collector)
+		c, _ := v.(*ports.Collector)
 		return c, nil
 	}
 	var out, errb bytes.Buffer
@@ -200,7 +200,7 @@ func TestWaitCollectorReachesConnectedAndSaysSoOnTimeoutOrADeletedCollector(t *t
 	if code != waitTimedOut || !strings.Contains(out, `"status":"timed_out"`) || !strings.Contains(errs, "TOKEN") {
 		t.Fatalf("a collector that never connects times out and the hint names the TOKEN: %d %s %s", code, out, errs)
 	}
-	code, out, _ = runWaitCollector(t, []any{coll("DISCONNECTED"), (*forward.Collector)(nil)}, time.Hour)
+	code, out, _ = runWaitCollector(t, []any{coll("DISCONNECTED"), (*ports.Collector)(nil)}, time.Hour)
 	if code != waitFailed || !strings.Contains(out, `"status":"failed"`) {
 		t.Fatalf("a collector that no longer exists cannot connect: %d %s", code, out)
 	}
@@ -265,9 +265,9 @@ func TestRunSaysOnStderrWhenItWasADryRunAndWhichForwardItUsed(t *testing.T) {
 // While a snapshot is being processed each poll line says where it stands (stage, objects, elapsed against the estimate); once it is PROCESSED, or Forward cannot say, the line is as before.
 func TestWaitPollLinesShowTheProcessingProgress(t *testing.T) {
 	clk := &fakeClock{t: time.Unix(1_000_000, 0)}
-	seq := []*forward.Snapshot{snap("PROCESSING", "UNPROCESSED"), snap("PROCESSING", "UNPROCESSED"), snap("PROCESSED", "UNPROCESSED")}
+	seq := []*ports.Snapshot{snap("PROCESSING", "UNPROCESSED"), snap("PROCESSING", "UNPROCESSED"), snap("PROCESSED", "UNPROCESSED")}
 	i := 0
-	get := func(context.Context) (*forward.Snapshot, error) { v := seq[min(i, len(seq)-1)]; i++; return v, nil }
+	get := func(context.Context) (*ports.Snapshot, error) { v := seq[min(i, len(seq)-1)]; i++; return v, nil }
 	calls := 0
 	progress := func(context.Context) string {
 		calls++
@@ -286,9 +286,9 @@ func TestWaitPollLinesShowTheProcessingProgress(t *testing.T) {
 // With --follow the progress goes to stdout, one line when the state or stage changes and otherwise only every --every, so an agent can read a log while the wait runs in the background; the exit codes and the final JSON line are the same as without it.
 func TestWaitFollowPrintsOnChangeAndEveryNSeconds(t *testing.T) {
 	clk := &fakeClock{t: time.Unix(1_000_000, 0)}
-	seq := []*forward.Snapshot{snap("PROCESSING", "UNPROCESSED"), snap("PROCESSING", "UNPROCESSED"), snap("PROCESSING", "UNPROCESSED"), snap("PROCESSING", "UNPROCESSED"), snap("PROCESSED", "UNPROCESSED")}
+	seq := []*ports.Snapshot{snap("PROCESSING", "UNPROCESSED"), snap("PROCESSING", "UNPROCESSED"), snap("PROCESSING", "UNPROCESSED"), snap("PROCESSING", "UNPROCESSED"), snap("PROCESSED", "UNPROCESSED")}
 	i := 0
-	get := func(context.Context) (*forward.Snapshot, error) { v := seq[min(i, len(seq)-1)]; i++; return v, nil }
+	get := func(context.Context) (*ports.Snapshot, error) { v := seq[min(i, len(seq)-1)]; i++; return v, nil }
 	stage := []string{"stage CREATION COMPUTING", "stage CREATION COMPUTING", "stage CREATION COMPUTING", "stage REACHABILITY COMPUTING"}
 	j := 0
 	progress := func(context.Context) string { s := stage[min(j, len(stage)-1)]; j++; return s }
@@ -313,9 +313,9 @@ func TestWaitFollowPrintsOnChangeAndEveryNSeconds(t *testing.T) {
 // While advanced reachability runs the snapshot itself is PROCESSED, so progress is shown for the advanced stage too (Forward reports it as the ADVANCED_REACHABILITY stage); a wait that ends TIMED_OUT, FAILED or CANCELED prints the last progress it saw.
 func TestWaitShowsProgressWhileAdvancedReachabilityRunsAndAtItsEnd(t *testing.T) {
 	clk := &fakeClock{t: time.Unix(1_000_000, 0)}
-	seq := []*forward.Snapshot{snap("PROCESSED", "PROCESSING"), snap("PROCESSED", "PROCESSING"), snap("PROCESSED", "TIMED_OUT")}
+	seq := []*ports.Snapshot{snap("PROCESSED", "PROCESSING"), snap("PROCESSED", "PROCESSING"), snap("PROCESSED", "TIMED_OUT")}
 	i := 0
-	get := func(context.Context) (*forward.Snapshot, error) { v := seq[min(i, len(seq)-1)]; i++; return v, nil }
+	get := func(context.Context) (*ports.Snapshot, error) { v := seq[min(i, len(seq)-1)]; i++; return v, nil }
 	progress := func(context.Context) string {
 		return "stage ADVANCED_REACHABILITY COMPUTING, 9000 objects, elapsed 12m0s"
 	}
@@ -331,9 +331,9 @@ func TestWaitShowsProgressWhileAdvancedReachabilityRunsAndAtItsEnd(t *testing.T)
 // listed yet and goes on until it appears and is processed.
 func TestWaitASnapshotNotListedYetKeepsWaiting(t *testing.T) {
 	clk := &fakeClock{t: time.Unix(1_000_000, 0)}
-	seq := []*forward.Snapshot{nil, nil, snap("PROCESSING", "UNPROCESSED"), snap("PROCESSED", "UNPROCESSED")}
+	seq := []*ports.Snapshot{nil, nil, snap("PROCESSING", "UNPROCESSED"), snap("PROCESSED", "UNPROCESSED")}
 	i := 0
-	get := func(context.Context) (*forward.Snapshot, error) { v := seq[min(i, len(seq)-1)]; i++; return v, nil }
+	get := func(context.Context) (*ports.Snapshot, error) { v := seq[min(i, len(seq)-1)]; i++; return v, nil }
 	var out, errb bytes.Buffer
 	code := waitForSnapshotOpts(context.Background(), get, nil, "p1", "PROCESSED", "", time.Hour, time.Minute, clk.sleep, clk.now, &out, &errb, waitOpts{})
 	if code != waitReached || !strings.Contains(errb.String(), "not listed yet") {
@@ -345,10 +345,10 @@ func TestWaitASnapshotNotListedYetKeepsWaiting(t *testing.T) {
 // is not ready): the wait must not end ok. It polls a few times and ends unknown, exit 2.
 func TestWaitAPredictionProcessedButNeverListedEndsUnknown(t *testing.T) {
 	clk := &fakeClock{t: time.Unix(1_000_000, 0)}
-	get := func(context.Context) (*forward.Snapshot, error) { return snap("PROCESSED", "UNPROCESSED"), nil }
+	get := func(context.Context) (*ports.Snapshot, error) { return snap("PROCESSED", "UNPROCESSED"), nil }
 	var out, errb bytes.Buffer
 	code := waitForSnapshotOpts(context.Background(), get, nil, "p1", "PROCESSED", "", time.Hour, time.Minute, clk.sleep, clk.now, &out, &errb,
-		waitOpts{unreadable: func(*forward.Snapshot) string { return "not in the snapshot list" }})
+		waitOpts{unreadable: func(*ports.Snapshot) string { return "not in the snapshot list" }})
 	if code != waitTimedOut || !strings.Contains(out.String(), `"status":"unknown"`) || strings.Count(errb.String(), "not in the snapshot list") != unreadablePolls {
 		t.Fatalf("code %d, stdout %s, stderr %s", code, out.String(), errb.String())
 	}
@@ -358,11 +358,11 @@ func TestWaitAPredictionProcessedButNeverListedEndsUnknown(t *testing.T) {
 func TestWaitAPredictionProcessedThenListedIsReached(t *testing.T) {
 	clk := &fakeClock{t: time.Unix(1_000_000, 0)}
 	polls := 0
-	get := func(context.Context) (*forward.Snapshot, error) {
+	get := func(context.Context) (*ports.Snapshot, error) {
 		polls++
 		return snap("PROCESSED", "UNPROCESSED"), nil
 	}
-	unreadable := func(*forward.Snapshot) string {
+	unreadable := func(*ports.Snapshot) string {
 		if polls < 2 {
 			return "not in the snapshot list"
 		}

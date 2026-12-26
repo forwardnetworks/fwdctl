@@ -8,10 +8,11 @@ import (
 	"sort"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/modelport"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // modelCheck is verify-change view model_check: Forward's own comparison of how well Predict's model of a BASE snapshot reproduces what the
@@ -19,8 +20,8 @@ import (
 // proof of concept). Experimental: it calls a Forward /api/internal/ route (not in the published API), read from Forward's source by the SDK
 // session. It is a POST that recomputes the comparison on every call: no result is stored and no audit event is written, but Forward may start
 // (and cache the derived results of) the snapshot's protocol-modelling jobs, and it costs compute.
-func modelCheck(ctx context.Context, s *fwd.Session, in verifyChangeInput) (result.Result, error) {
-	var snap *forward.Snapshot
+func modelCheck(ctx context.Context, s session.Session, in verifyChangeInput) (result.Result, error) {
+	var snap *domain.Snapshot
 	var err error
 	if in.AfterSnapshotID != "" {
 		snap, err = s.Snapshot(ctx, in.NetworkID, in.AfterSnapshotID)
@@ -30,27 +31,27 @@ func modelCheck(ctx context.Context, s *fwd.Session, in verifyChangeInput) (resu
 	if err != nil {
 		return result.Result{}, err
 	}
-	cx := fwd.Context(in.NetworkID, snap)
-	if snap == nil || !fwd.IsReady(snap) {
+	cx := modelport.SnapshotContext(in.NetworkID, snap)
+	if snap == nil || !session.IsReady(snap) {
 		return result.NewUnknown(verifyChangeName, "There is no processed snapshot to score", cx,
 			[]string{"no snapshot was scored: the snapshot is missing or not processed"}, result.Options{NextActions: []string{"inspect-snapshots"}})
 	}
-	if fwd.IsPredicted(snap) {
+	if session.IsPredicted(snap) {
 		return result.NewUnknown(verifyChangeName, fmt.Sprintf("Snapshot %s is a prediction; model_check scores Predict's model of a collected (base) snapshot", snap.ID), cx,
 			[]string{"Forward's verification runs in mode=base only; give the collected snapshot a prediction was made from"}, result.Options{NextActions: []string{"verify-change"}})
 	}
-	sid := fwd.SnapshotID(cx)
-	v, _, verr := s.Client.Predict.VerifyPredictModeling(ctx, sid, false)
+	sid := modelport.SnapshotID(cx)
+	v, _, verr := s.API().Predict.VerifyPredictModeling(ctx, sid, false)
 	if verr != nil {
 		if r, ok := denialResult(verifyChangeName, verr, cx, "scoring Predict's model of the snapshot (it needs the MANAGE_PROTOCOL_MODELING permission)"); ok {
 			return r, nil
 		}
-		if fwd.ErrorKind(verr) == fwd.KindTimeout {
+		if session.ErrorKind(verr) == session.KindTimeout {
 			return result.NewUnknown(verifyChangeName, fmt.Sprintf("Forward did not answer the model check of snapshot %s in time", sid), cx,
 				[]string{"the comparison recomputes on every call and the first call on a snapshot also builds cached modelling data; the SDK waits up to 30 minutes (Forward itself allows 90), so a snapshot slower than that fails here; a repeat is faster once the cached data exists: " + verr.Error()},
 				result.Options{NextActions: []string{"verify-change"}})
 		}
-		if st := fwd.Status(verr); st == 401 || st == 403 {
+		if st := session.Status(verr); st == 401 || st == 403 {
 			return result.NewUnknown(verifyChangeName, fmt.Sprintf("Forward refused the model check of snapshot %s (%d)", sid, st), cx,
 				[]string{"the check needs the MANAGE_PROTOCOL_MODELING permission (the network ADMIN role) and the Predict licence; Forward answered: " + verr.Error() + "; nothing was scored"}, result.Options{NextActions: []string{"inspect-access"}})
 		}

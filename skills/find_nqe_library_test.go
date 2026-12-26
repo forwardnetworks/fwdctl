@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/forwardnetworks/fwdctl/fwdtest"
 	"github.com/forwardnetworks/fwdctl/result"
@@ -185,12 +186,18 @@ func TestFindNQEQuerySourceSearchStopsOnARefusal(t *testing.T) {
 	// the order is deterministic and the test cannot hang on goroutine scheduling
 	var first atomic.Bool
 	refused := make(chan struct{})
-	handler := func(*http.Request, []byte) (int, any) {
+	handler := func(r *http.Request, _ []byte) (int, any) {
 		if first.CompareAndSwap(false, true) {
 			defer close(refused)
 			return 403, map[string]any{"message": "forbidden"}
 		}
 		<-refused
+		// Hold every other read until the search is stopped (the client cancels the request), not merely until the refusal was sent: the
+		// refusal reaches the search a moment after it is sent, and answering before that frees slots for more reads than the bound allows.
+		select {
+		case <-r.Context().Done():
+		case <-time.After(5 * time.Second):
+		}
 		return 200, map[string]any{"sourceCode": "select 1"}
 	}
 	for i := 0; i < 120; i++ {

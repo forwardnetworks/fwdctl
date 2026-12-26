@@ -19,7 +19,7 @@ func TestNewer(t *testing.T) {
 	for _, c := range []struct {
 		a, b string
 		want bool
-	}{{"v0.4.6", "v0.4.5", true}, {"v0.5.0", "v0.4.9", true}, {"v0.4.5", "v0.4.5", false}, {"v0.4.4", "v0.4.5", false}, {"v0.4.5", "v0.4.5-rc1", true}, {"v1.0.0", "dev", false}} {
+	}{{"v0.4.6", "v0.4.5", true}, {"v0.5.0", "v0.4.9", true}, {"v0.4.5", "v0.4.5", false}, {"v0.4.4", "v0.4.5", false}, {"v0.4.5", "v0.4.5-rc1", true}, {"v1.0.0", "dev", false}, {"v26.12.1", "v0.5.378", true}, {"v26.12.10", "v26.12.9", true}, {"v27.1.1", "v26.12.9", true}, {"v26.12.1", "v26.12.1-rc1", true}, {"v0.5.378", "v26.12.1", false}, {"v26.12.9", "v26.12.10", false}, {"v26.12.9", "v27.1.1", false}, {"v26.12.1-rc1", "v26.12.1", false}} {
 		if got := newer(c.a, c.b); got != c.want {
 			t.Errorf("newer(%s,%s)=%v", c.a, c.b, got)
 		}

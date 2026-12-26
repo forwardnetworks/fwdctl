@@ -6,7 +6,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/model"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // exportSelect picks the devices of an export by what they ARE instead of by name: their vendor and/or OS, or the rows of an NQE query (text, or a saved query by id at a commit)
@@ -28,13 +29,13 @@ const exportSelectByPlatform = `@query
 query(vendorName: String, osName: String) =
 foreach device in network.devices
 where (vendorName == "" || toString(device.platform.vendor) == vendorName) && (osName == "" || toString(device.platform.os) == osName)
-select {name: device.name}`
+select {name: device.name};`
 
 // exportSelectNameColumns are the column names a selecting query may use for the device name.
 var exportSelectNameColumns = []string{"name", "Name", "device", "Device", "deviceName", "Device name", "device_name"}
 
 // resolveExportSelect returns the selected device names, escaped so each matches only itself as an export glob. An empty selection is an error: an empty include list would export every device.
-func resolveExportSelect(ctx context.Context, s *fwd.Session, networkID, snapshotID string, sel *exportSelect) (names []string, how string, err error) {
+func resolveExportSelect(ctx context.Context, s session.Session, networkID, snapshotID string, sel *exportSelect) (names []string, how string, err error) {
 	byPlatform := sel.Vendor != "" || sel.OS != ""
 	byQuery := strings.TrimSpace(sel.Query) != "" || sel.QueryID != ""
 	switch {
@@ -47,11 +48,11 @@ func resolveExportSelect(ctx context.Context, s *fwd.Session, networkID, snapsho
 	case sel.As != "" && sel.As != "include" && sel.As != "exclude":
 		return nil, "", fmt.Errorf("%w: select.as is include (the default) or exclude", ErrInvalidInput)
 	}
-	run := fwd.NQERun{SnapshotID: snapshotID}
+	run := model.NQERun{SnapshotID: snapshotID}
 	switch {
 	case byPlatform:
 		run.Query = exportSelectByPlatform
-		run.Parameters = map[string]any{"vendorName": strings.ToUpper(strings.TrimSpace(sel.Vendor)), "osName": strings.ToUpper(strings.TrimSpace(sel.OS))}
+		run.Parameters = map[string]any{"vendorName": vendorParam(sel.Vendor), "osName": osParam(sel.OS)}
 		how = "vendor " + firstNonEmpty(sel.Vendor, "any") + ", os " + firstNonEmpty(sel.OS, "any")
 	case sel.QueryID != "":
 		run.QueryID, run.CommitID = sel.QueryID, sel.CommitID

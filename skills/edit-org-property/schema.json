@@ -5,7 +5,7 @@
     "property": {
       "type": "string",
       "minLength": 1,
-      "description": "the organization property (omit to list what is configurable, with value, risk and who may change it)"
+      "description": "the organization property (omit to list what is configurable, with value, risk and who may change it; alone, with no value or clear, reads it whole)"
     },
     "org_id": {
       "type": "string",

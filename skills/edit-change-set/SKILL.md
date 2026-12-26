@@ -8,6 +8,7 @@ metadata:
   summary: "stage a Predict change set"
   maturity: "3"
   class: write
+  placement: "model_ok"
   effect: "network"
   secrets: "false"
   reversible: "false"
@@ -35,9 +36,11 @@ devices) and says the commands cannot be validated until the draft exists. Show 
 
 ## Procedure
 
-1. Resolve the base snapshot. A change set with the same name on the same base is left alone: **unknown**, nothing created.
+1. Resolve the base snapshot. A change set with the same name on the same base is left alone: **unknown**, nothing created. If the change sets cannot be listed, the name cannot be checked: also **unknown**, nothing created.
 2. With `apply`: create the draft, then validate every device's commands with Forward. Any rejected line, or a validator that cannot
    run, **fails** the skill and the draft is deleted again; nothing half-built is left. The finding lists the rejected lines.
+   Exception: when every error is `UNSUPPORTED`, the draft is kept and the result is **unknown**, naming each line; check the
+   predicted configuration and routes before relying on the prediction.
 3. Stage the validated commands and advertisements.
 4. With `run` as well: run the prediction and wait for it. Without it the limits say the change was not predicted.
 

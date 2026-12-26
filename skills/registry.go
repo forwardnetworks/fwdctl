@@ -13,14 +13,16 @@ import (
 	"fmt"
 	forward "github.com/forwardnetworks/forward-go-sdk"
 	"github.com/forwardnetworks/fwdctl/knowledge"
+	"maps"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
 	"github.com/forwardnetworks/fwdctl/jsonschema"
+	"github.com/forwardnetworks/fwdctl/model"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 //go:embed */SKILL.md */schema.json */reference/*.md
@@ -55,7 +57,7 @@ type Meta struct {
 }
 
 // Runner is a skill's Go implementation. in is already validated against the skill's schema.
-type Runner func(ctx context.Context, s *fwd.Session, in json.RawMessage) (result.Result, error)
+type Runner func(ctx context.Context, s session.Session, in json.RawMessage) (result.Result, error)
 
 var runners = map[string]Runner{}
 
@@ -177,8 +179,8 @@ var (
 	ErrUnknown      = fmt.Errorf("no such skill")
 	ErrInvalidInput = fmt.Errorf("invalid input")
 	// ErrRefused is a run the session's guard refuses before anything is sent (read-only, impersonation, a network outside the allow-list). It is
-	// also ErrInvalidInput (the caller asked for something this session may not do) and fwd.ErrGuardRefused.
-	ErrRefused = fmt.Errorf("%w: %w", ErrInvalidInput, fwd.ErrGuardRefused)
+	// also ErrInvalidInput (the caller asked for something this session may not do) and model.ErrGuardRefused.
+	ErrRefused = fmt.Errorf("%w: %w", ErrInvalidInput, model.ErrGuardRefused)
 )
 
 // Names lists every skill that has a SKILL.md, sorted.
@@ -229,7 +231,7 @@ func All() ([]Meta, error) {
 }
 
 // Run validates the input, runs the skill, and validates the result before anyone sees it.
-func Run(ctx context.Context, name string, s *fwd.Session, in json.RawMessage) (result.Result, error) {
+func Run(ctx context.Context, name string, s session.Session, in json.RawMessage) (result.Result, error) {
 	asked := name
 	name, preset := Resolve(name)
 	rename := aliasRename(asked)
@@ -256,6 +258,9 @@ func Run(ctx context.Context, name string, s *fwd.Session, in json.RawMessage) (
 		return result.Result{}, err
 	}
 	in = dropIgnoredInputs(name, in)
+	if err := needsHost(name, s, in); err != nil {
+		return result.Result{}, err
+	}
 	if s.ReadOnly() && m.Class == "write" {
 		var ap struct {
 			Apply bool `json:"apply"`
@@ -284,7 +289,7 @@ func Run(ctx context.Context, name string, s *fwd.Session, in json.RawMessage) (
 		var top map[string]any
 		_ = json.Unmarshal(in, &top)
 		for k, v := range top {
-			if fwd.IDKind(k) != "network" {
+			if model.IDKind(k) != "network" {
 				continue
 			}
 			vals := []any{v}
@@ -315,18 +320,20 @@ func Run(ctx context.Context, name string, s *fwd.Session, in json.RawMessage) (
 			return result.Result{}, fmt.Errorf("%w: %s", ErrInvalidInput, strings.Join(problems, "; "))
 		}
 	}
-	if !s.RetryWrites && appliesWrite(in) && !idempotentApply(name, in) {
+	if !s.WriteRetries() && appliesWrite(in) && !idempotentApply(name, in) {
 		ctx = forward.WithoutRetry(ctx) // an applied create could be duplicated by a repeat after a 503 whose first try already ran
 	}
+	ctx, sent := session.WithRun(ctx)
 	r, err := run(ctx, s, in)
 	if err != nil {
 		// A refusal for missing permission or licence reads the same for every skill: what was refused, what it needs, who can resolve it.
 		dr, ok := denialResult(name, err, result.Context{Scope: "account", State: "current"}, "the request")
 		if !ok {
-			return result.Result{}, err
+			return result.Result{}, afterWritesError(err, sent, in)
 		}
 		r = dr
 	}
+	r = afterWrites(r, err != nil, sent, in)
 	if len(r.Operations) == 0 {
 		r.Operations = s.Operations()
 	}
@@ -337,6 +344,7 @@ func Run(ctx context.Context, name string, s *fwd.Session, in json.RawMessage) (
 		r.Limits = append(r.Limits, "TLS certificate verification was disabled for this run; the connection to Forward could have been intercepted")
 	}
 	addPlaybookHints(name, &r)
+	r = FillLinks(r, s.UI())
 	if p := r.Validate(); len(p) > 0 {
 		return result.Result{}, &result.InvalidError{Problems: p}
 	}
@@ -519,4 +527,145 @@ func idempotentApply(name string, in json.RawMessage) bool {
 		return f.Action == "replace"
 	}
 	return false
+}
+
+// FillLinks adds the Forward UI links for the objects a result names (its network and snapshot, and what the skill declared in Names), through
+// the routes of ui, and says in limits, once per declared kind, why a declared object got no link (no route, a missing id, a predicted snapshot)
+// or that its link was read from Forward's source and not opened. The context kinds never add a limit. An error result gets neither: the ids it
+// carries may be the ones that were wrong.
+func FillLinks(r result.Result, ui model.UI) result.Result {
+	if ui.Base == "" || r.Status == result.Error {
+		return r // no link could have been given, so nothing is missing either
+	}
+	routes := ui.Routes
+	if routes == nil {
+		routes = model.ShippedUIRoutes
+	}
+	predicted := r.Context.State == "predicted"
+	seen := map[string]bool{}
+	for _, l := range r.Links {
+		seen[l.Kind+" "+l.URL] = true
+	}
+	// add builds the link; built is false when the builder refused an id (a "." or ".." in a path position).
+	add := func(rt model.UIRoute, ids map[string]string) (built bool) {
+		u, ok := model.UILink(ui.Base, rt, ids)
+		if !ok {
+			return false
+		}
+		if !seen[rt.Kind+" "+u] {
+			seen[rt.Kind+" "+u] = true
+			l := result.Link{Kind: rt.Kind, URL: u}
+			if rt.FromSource() {
+				l.Basis = "source"
+			}
+			r.Links = append(r.Links, l)
+		}
+		return true
+	}
+	contextLink := func(kind string, ids map[string]string) {
+		if rt, ok := routes.Route(kind); ok && !(predicted && carriesSnapshot(rt)) {
+			add(rt, ids) // a route that also needs the network gives no link without one, and says nothing
+		}
+	}
+	ctxIDs := map[string]string{}
+	if r.Context.NetworkID != "" {
+		ctxIDs["N"] = r.Context.NetworkID
+		contextLink("network", ctxIDs)
+	}
+	if r.Context.SnapshotID != nil && *r.Context.SnapshotID != "" {
+		ctxIDs["S"] = *r.Context.SnapshotID
+		contextLink("snapshot", ctxIDs)
+	}
+	said := map[string]bool{}
+	limit := func(key, line string) {
+		if !said[key] && !slices.Contains(r.Limits, line) {
+			r.Limits = append(r.Limits, line)
+		}
+		said[key] = true
+	}
+	for _, n := range r.Names {
+		rt, ok := routes.Route(n.Kind)
+		if !ok {
+			limit("route "+n.Kind, uiRouteLimit(n.Kind))
+			continue
+		}
+		if predicted && carriesSnapshot(rt) {
+			limit("predicted "+n.Kind, uiPredictedLimit(n.Kind))
+			continue
+		}
+		ids := maps.Clone(ctxIDs)
+		maps.Copy(ids, n.IDs)
+		if missing := missingUIInputs(rt, ids); len(missing) > 0 {
+			limit("needs "+n.Kind, uiMissingIDLimit(n.Kind, missing))
+			continue
+		}
+		if add(rt, ids) && rt.FromSource() {
+			limit("source "+n.Kind, uiSourceLimit(n.Kind, rt.Release))
+		}
+	}
+	return r
+}
+
+// carriesSnapshot says the route puts a snapshot id in its URL: Forward's UI takes a predicted snapshot under another name, so such a link
+// would open the wrong snapshot.
+func carriesSnapshot(rt model.UIRoute) bool { return slices.Contains(rt.Placeholders(), "S") }
+
+// uiInputs names the input a person gives for each placeholder of the shipped routes.
+var uiInputs = map[string]string{"N": "network_id", "S": "snapshot_id", "Q": "query_id", "CVE": "cve_id", "D": "device", "DEF": "definition_id"}
+
+// missingUIInputs names, in the template's order, the inputs whose ids the route needs and ids lacks or holds empty. A placeholder with no
+// input name (a caller's row) is named as written.
+func missingUIInputs(rt model.UIRoute, ids map[string]string) []string {
+	var out []string
+	for _, p := range rt.Placeholders() {
+		if ids[p] != "" {
+			continue
+		}
+		name, ok := uiInputs[p]
+		if !ok {
+			name = "<" + p + ">"
+		}
+		out = append(out, name)
+	}
+	return out
+}
+
+// uiRouteLimit says a named object has no confirmed UI route, and where a person finds it instead.
+func uiRouteLimit(kind string) string {
+	where := "open it from the Forward UI"
+	switch kind {
+	case "nqe_query":
+		where = "open the query from the NQE library in the UI"
+	case "path_search":
+		where = "run the path search in the UI"
+	case "check":
+		where = "open the check from the checks page in the UI"
+	}
+	return "no Forward UI route is confirmed for " + kind + "; " + where
+}
+
+// uiMissingIDLimit says a named object's route needs ids the result does not carry, and how to get the link.
+func uiMissingIDLimit(kind string, inputs []string) string {
+	how := "give them to get it"
+	if kind == "nqe_query" {
+		how = "run validate-nqe-query with query_id and network_id to get it"
+	}
+	return "the " + kind + " link needs " + strings.Join(inputs, " and ") + "; " + how
+}
+
+// uiPredictedLimit says a named object's link is withheld because it would carry a predicted snapshot.
+func uiPredictedLimit(kind string) string {
+	if kind == "nqe_query" {
+		return "the nqe_query link is not given for a predicted snapshot; open the query from the NQE library in the UI"
+	}
+	return "the " + kind + " link is not given for a predicted snapshot; open it from the change set in the UI"
+}
+
+// uiSourceLimit says a named object's link was read from Forward's UI source and nobody has opened it.
+func uiSourceLimit(kind, release string) string {
+	at := ""
+	if release != "" {
+		at = " at " + release
+	}
+	return "the " + kind + " link was built from Forward's UI source" + at + "; nobody has opened it on a live Forward yet, so if it opens the wrong page, find the " + kind + " in the UI"
 }

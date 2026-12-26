@@ -8,6 +8,7 @@ metadata:
   summary: "model a WAN circuit"
   maturity: "1"
   class: write
+  placement: "model_ok"
   effect: "network"
   secrets: "false"
   reversible: "true"

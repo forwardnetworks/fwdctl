@@ -7,13 +7,13 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // inspectCollectionConnectivity is view connectivity: the last connectivity-test result of every classic device, counted by error and phase, with the devices (capped by limit) and their types per error. A connectivity test is not
 // a collection: a device can fail its test and never appear in a snapshot's failures (or the reverse), so the two are read side by side, not merged.
-func inspectCollectionConnectivity(ctx context.Context, s *fwd.Session, raw json.RawMessage) (result.Result, error) {
+func inspectCollectionConnectivity(ctx context.Context, s session.Session, raw json.RawMessage) (result.Result, error) {
 	var in struct {
 		NetworkID string `json:"network_id"`
 		Limit     int    `json:"limit"`
@@ -144,8 +144,8 @@ const maxAuthzDetails = 20
 
 // authzDetail reads one device's stored test result and returns what an authorization failure needs: the commands the account may not run, the login the test found, the addresses reached and when. It returns nil when the
 // result cannot be read (the caller says so).
-func authzDetail(ctx context.Context, s *fwd.Session, networkID, name string, groups map[string][]string) map[string]any {
-	r, _, err := s.Client.ConnectivityTests.Get(ctx, networkID, name)
+func authzDetail(ctx context.Context, s session.Session, networkID, name string, groups map[string][]string) map[string]any {
+	r, _, err := s.API().ConnectivityTests.Get(ctx, networkID, name)
 	if err != nil || r == nil {
 		return nil
 	}
@@ -183,8 +183,8 @@ func authzDetail(ctx context.Context, s *fwd.Session, networkID, name string, gr
 }
 
 // customCommandIndex maps each lowercased command of the network's custom command groups to the groups that hold it (nil when the groups cannot be read: the explanation is then simply not made).
-func customCommandIndex(ctx context.Context, s *fwd.Session, networkID string) map[string][]string {
-	groups, _, err := s.Client.CustomCommandGroups.List(ctx, networkID)
+func customCommandIndex(ctx context.Context, s session.Session, networkID string) map[string][]string {
+	groups, _, err := s.API().CustomCommandGroups.List(ctx, networkID)
 	if err != nil {
 		return nil
 	}

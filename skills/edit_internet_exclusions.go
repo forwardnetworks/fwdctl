@@ -9,8 +9,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const editInternetExclusionsName = "edit-internet-exclusions"
@@ -121,7 +121,7 @@ func sameList(a, b []string) bool {
 // editInternetExclusions changes the internet node's excluded subnets: public prefixes that are routed inside the network and must not be located at the
 // internet node. Forward stores one list and a write replaces all of it, so the skill reads the current list, applies add, remove or set to it, shows
 // before and after, writes the whole result and reads it back. The prior list is the undo.
-func editInternetExclusions(ctx context.Context, s *fwd.Session, raw json.RawMessage) (result.Result, error) {
+func editInternetExclusions(ctx context.Context, s session.Session, raw json.RawMessage) (result.Result, error) {
 	var in editInternetExclusionsInput
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return result.Result{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)

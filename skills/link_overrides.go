@@ -6,10 +6,10 @@ import (
 	"sort"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const (
@@ -30,9 +30,9 @@ func splitPort(p string) (device, iface string) {
 }
 
 // listOverrides flattens present and absent overrides with each pair in Forward's normal order (port1 <= port2), sorted by device pair, then state, then ports: a stable order for paging.
-func listOverrides(o *forward.TopologyOverrides) []linkOverride {
+func listOverrides(o *domain.TopologyOverrides) []linkOverride {
 	var out []linkOverride
-	add := func(state string, l []forward.TopologyOverrideLink) {
+	add := func(state string, l []domain.TopologyOverrideLink) {
 		for _, x := range l {
 			a, b := x.Port1, x.Port2
 			if b < a {
@@ -162,7 +162,7 @@ func nqeList(items []string) string {
 
 // flagOverrideRows adds ports_exist (both devices and interfaces are in the snapshot's model) and link_in_topology (the pair is among the snapshot's links) to the rows of one page. Every
 // derivation that fails is said in the returned limits and leaves its flag null: unknown is never a pass.
-func flagOverrideRows(ctx context.Context, s *fwd.Session, networkID, snapshotID string, page []linkOverride, rows []map[string]any) []string {
+func flagOverrideRows(ctx context.Context, s session.Session, networkID, snapshotID string, page []linkOverride, rows []map[string]any) []string {
 	var limits []string
 	devSet := map[string]bool{}
 	for _, l := range page {
@@ -238,7 +238,7 @@ func flagOverrideRows(ctx context.Context, s *fwd.Session, networkID, snapshotID
 }
 
 // overridePage is the shared read of a snapshot's overrides for the link_overrides view and the external view: a summary of all of them, and one page of rows with flags.
-func overridePage(ctx context.Context, s *fwd.Session, networkID string, snap *forward.Snapshot, device string, limit, offset int) (detail map[string]any, limits []string, omitted []result.Omission, err error) {
+func overridePage(ctx context.Context, s session.Session, networkID string, snap *domain.Snapshot, device string, limit, offset int) (detail map[string]any, limits []string, omitted []result.Omission, err error) {
 	sid := string(snap.ID)
 	o, err := s.LinkOverrides(ctx, sid)
 	if err != nil {
@@ -277,7 +277,7 @@ func overridePage(ctx context.Context, s *fwd.Session, networkID string, snap *f
 }
 
 // linkOverridesView is inspect-topology kind link_overrides: the summary and a page of one snapshot's link overrides.
-func linkOverridesView(ctx context.Context, s *fwd.Session, in topologyInput, snap *forward.Snapshot, cx result.Context, limits []string) (result.Result, error) {
+func linkOverridesView(ctx context.Context, s session.Session, in topologyInput, snap *domain.Snapshot, cx result.Context, limits []string) (result.Result, error) {
 	limit := in.Limit
 	if limit <= 0 {
 		limit = defaultOverrideLimit
@@ -308,18 +308,18 @@ func linkOverridesView(ctx context.Context, s *fwd.Session, in topologyInput, sn
 		d["staged"] = stagedInfo
 	}
 	return result.Build(topologyName, result.OK, finding, result.Deterministic, cx, result.Options{Limits: limits, Omitted: omitted, NextActions: []string{"plan-link-overrides", "edit-link-overrides"},
-		Evidence: []result.Evidence{result.NewEvidence(result.EvTopology, "topologyOverrides", fwd.SnapshotIDPtr(snap), d, finding)}})
+		Evidence: []result.Evidence{result.NewEvidence(result.EvTopology, "topologyOverrides", session.SnapshotIDPtr(snap), d, finding)}})
 }
 
 // stagedOverrideSummary reads the network-level STAGED overrides (Forward 26.8 and later): the counts staged now and the change since the latest processed snapshot, which apply to the next snapshot and reach an
 // existing one only through a backdate. It is read-only; a build that does not serve the route answers in the limit text, not as an error.
-func stagedOverrideSummary(ctx context.Context, s *fwd.Session, networkID string) (map[string]any, string) {
-	cur, _, err := s.Client.Topology.NetworkOverrides(ctx, networkID)
+func stagedOverrideSummary(ctx context.Context, s session.Session, networkID string) (map[string]any, string) {
+	cur, _, err := s.API().Topology.NetworkOverrides(ctx, networkID)
 	if err != nil {
 		return nil, "the network-level staged overrides could not be read (" + err.Error() + "; Forward serves them from 26.8), so any staged override is not shown here"
 	}
 	info := map[string]any{"present": len(cur.Present), "absent": len(cur.Absent)}
-	if ch, _, cerr := s.Client.Topology.StagedOverrideChanges(ctx, networkID); cerr == nil && ch != nil {
+	if ch, _, cerr := s.API().Topology.StagedOverrideChanges(ctx, networkID); cerr == nil && ch != nil {
 		info["change_since_latest_processed_snapshot"] = map[string]any{"present_additions": len(ch.PresentAdditions), "present_removals": len(ch.PresentRemovals),
 			"absent_additions": len(ch.AbsentAdditions), "absent_removals": len(ch.AbsentRemovals)}
 	}

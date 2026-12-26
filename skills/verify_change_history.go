@@ -7,21 +7,21 @@ import (
 	"sort"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // changeSetHistory is verify-change view history: a change set's saved versions (note, who and when, devices edited), its summary (base snapshot, tags, linked ServiceNow change requests, each read from ServiceNow for state, URL and attachments) and the
 // directory it is filed in. Read only. The routes are Preview and need the change-set permission; the directory is read separately and left out, with a limit saying so, when the
 // organization has directories switched off or the read is refused.
-func changeSetHistory(ctx context.Context, s *fwd.Session, in verifyChangeInput) (result.Result, error) {
+func changeSetHistory(ctx context.Context, s session.Session, in verifyChangeInput) (result.Result, error) {
 	cx := result.Context{NetworkID: in.NetworkID, State: "current"}
 	if in.ChangeSetID == "" {
 		return result.Result{}, fmt.Errorf("%w: view history needs change_set_id (view list shows the ids)", ErrInvalidInput)
 	}
-	commits, _, err := s.Client.Predict.ListCommits(ctx, in.NetworkID, in.ChangeSetID)
+	commits, _, err := s.API().Predict.ListCommits(ctx, in.NetworkID, in.ChangeSetID)
 	if err != nil {
 		if r, ok := denialResult(verifyChangeName, err, cx, "reading the change set's versions"); ok {
 			return r, nil
@@ -53,14 +53,14 @@ func changeSetHistory(ctx context.Context, s *fwd.Session, in verifyChangeInput)
 		}
 		detail["newest_version"] = string(head.CommitID)
 	}
-	if sum, _, e := s.Client.Predict.GetChangeSetSummary(ctx, in.NetworkID, in.ChangeSetID); e == nil && sum != nil {
+	if sum, _, e := s.API().Predict.GetChangeSetSummary(ctx, in.NetworkID, in.ChangeSetID); e == nil && sum != nil {
 		rows, crLimits := changeRequestDetails(ctx, s, in.NetworkID, in.ChangeSetID, sum.ServiceNowChangeRequests)
 		detail["summary"] = map[string]any{"name": sum.Name, "description": sum.Description, "base_snapshot_id": string(sum.SnapshotID), "tags": sum.Tags, "servicenow_change_requests": rows}
 		limits = append(limits, crLimits...)
 	} else if e != nil {
 		limits = append(limits, "the change set summary could not be read ("+e.Error()+")")
 	}
-	if dirs, _, e := s.Client.Predict.ListChangeSetDirectories(ctx, in.NetworkID); e == nil {
+	if dirs, _, e := s.API().Predict.ListChangeSetDirectories(ctx, in.NetworkID); e == nil {
 		where := "/"
 		for path, ids := range dirs {
 			for _, id := range ids {
@@ -70,7 +70,7 @@ func changeSetHistory(ctx context.Context, s *fwd.Session, in verifyChangeInput)
 			}
 		}
 		detail["directory"] = where
-	} else if errors.Is(e, forward.ErrFeatureGated) || errors.Is(e, forward.ErrPermissionDenied) {
+	} else if errors.Is(e, domain.ErrFeatureGated) || errors.Is(e, domain.ErrPermissionDenied) {
 		limits = append(limits, "the change set's directory is not shown: directories are off for this organization or the login may not read them")
 	} else {
 		limits = append(limits, "the change set's directory could not be read ("+e.Error()+")")
@@ -82,7 +82,7 @@ func changeSetHistory(ctx context.Context, s *fwd.Session, in verifyChangeInput)
 }
 
 // changeSetConfig is verify-change view config: one device's configuration in a change set, the draft (default) or a saved version (commit_id), as lines.
-func changeSetConfig(ctx context.Context, s *fwd.Session, in verifyChangeInput) (result.Result, error) {
+func changeSetConfig(ctx context.Context, s session.Session, in verifyChangeInput) (result.Result, error) {
 	cx := result.Context{NetworkID: in.NetworkID, State: "current"}
 	if in.ChangeSetID == "" || in.Device == "" {
 		return result.Result{}, fmt.Errorf("%w: view config needs change_set_id and device", ErrInvalidInput)
@@ -93,22 +93,22 @@ func changeSetConfig(ctx context.Context, s *fwd.Session, in verifyChangeInput) 
 	committed := in.CommitID
 	if in.CommitID != "" {
 		which = "version " + in.CommitID
-		text, _, err = s.Client.Predict.GetCommittedConfig(ctx, in.NetworkID, in.ChangeSetID, in.CommitID, in.Device)
+		text, _, err = s.API().Predict.GetCommittedConfig(ctx, in.NetworkID, in.ChangeSetID, in.CommitID, in.Device)
 	} else {
-		text, _, err = s.Client.Predict.GetDraftConfig(ctx, in.NetworkID, in.ChangeSetID, in.Device)
-		if err != nil && fwd.NotFound(err) {
+		text, _, err = s.API().Predict.GetDraftConfig(ctx, in.NetworkID, in.ChangeSetID, in.Device)
+		if err != nil && session.NotFound(err) {
 			// Forward answers 404 both when this login has no draft (as after edit-change-set applies and runs: a run commits the caller's draft
 			// first) and when a draft exists but holds no change for this device. Only the first case falls back, so a stale saved version is never
 			// shown in place of a draft that exists. Drafts are per user, and the newest saved version can be another user's.
-			if d, _, derr := s.Client.Predict.GetDraft(ctx, in.NetworkID, in.ChangeSetID); derr == nil && d != nil && d.Draft == nil {
-				if commits, _, cerr := s.Client.Predict.ListCommits(ctx, in.NetworkID, in.ChangeSetID); cerr == nil && len(commits) > 0 {
+			if d, _, derr := s.API().Predict.GetDraft(ctx, in.NetworkID, in.ChangeSetID); derr == nil && d != nil && d.Draft == nil {
+				if commits, _, cerr := s.API().Predict.ListCommits(ctx, in.NetworkID, in.ChangeSetID); cerr == nil && len(commits) > 0 {
 					newest := commits[0]
 					for _, c := range commits {
 						if c.CommittedAt > newest.CommittedAt {
 							newest = c
 						}
 					}
-					if t2, _, e2 := s.Client.Predict.GetCommittedConfig(ctx, in.NetworkID, in.ChangeSetID, string(newest.CommitID), in.Device); e2 == nil {
+					if t2, _, e2 := s.API().Predict.GetCommittedConfig(ctx, in.NetworkID, in.ChangeSetID, string(newest.CommitID), in.Device); e2 == nil {
 						text, err = t2, nil
 						which = "version " + string(newest.CommitID) + " (the newest saved version: this login has no uncommitted draft; the version may have been saved by another user)"
 						committed = string(newest.CommitID)
@@ -136,15 +136,15 @@ func changeSetConfig(ctx context.Context, s *fwd.Session, in verifyChangeInput) 
 }
 
 // predictedAffected is verify-change view affected: the devices a prediction changed, from Forward's protocol-modelling job on a predicted snapshot.
-func predictedAffected(ctx context.Context, s *fwd.Session, in verifyChangeInput) (result.Result, error) {
+func predictedAffected(ctx context.Context, s session.Session, in verifyChangeInput) (result.Result, error) {
 	cx := result.Context{NetworkID: in.NetworkID, State: "predicted"}
 	if in.AfterSnapshotID == "" {
 		return result.Result{}, fmt.Errorf("%w: view affected needs after_snapshot_id (a predicted snapshot; view describe lists them)", ErrInvalidInput)
 	}
-	done, _, derr := s.Client.Predict.ProtocolModelingDone(ctx, in.AfterSnapshotID)
-	names, _, err := s.Client.Predict.AffectedDevices(ctx, in.AfterSnapshotID)
+	done, _, derr := s.API().Predict.ProtocolModelingDone(ctx, in.AfterSnapshotID)
+	names, _, err := s.API().Predict.AffectedDevices(ctx, in.AfterSnapshotID)
 	if err != nil {
-		if errors.Is(err, forward.ErrNoAffectedDevices) {
+		if errors.Is(err, domain.ErrNoAffectedDevices) {
 			return result.NewUnknown(verifyChangeName, fmt.Sprintf("Snapshot %s has no list of affected devices", in.AfterSnapshotID), cx,
 				[]string{"Forward keeps this only for a predicted snapshot whose modelling has finished; a base snapshot has none. Nothing was inferred"}, result.Options{NextActions: []string{"verify-change"}})
 		}

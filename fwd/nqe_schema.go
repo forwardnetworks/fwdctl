@@ -4,12 +4,18 @@ import (
 	"context"
 	"encoding/json"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/fwdctl/session"
+
+	"github.com/forwardnetworks/forward-go-sdk/ports"
 )
 
 // NQESchema reads the live NQE data model as this organization sees it: filtered by its feature settings and license tier, and with
 // network.extensions.<nqe_name> for each of its data files. A read: needs VIEW_NQE_LIBRARY, nothing else.
 func (s *Session) NQESchema(ctx context.Context) (json.RawMessage, error) {
+	// a nil pointer held in the session port is not a nil interface, so it arrives here: it has no login to read with
+	if s == nil {
+		return nil, session.ErrNoLogin
+	}
 	raw, _, err := s.Client.NQE.Schema(ctx)
 	return raw, err
 }
@@ -22,10 +28,10 @@ func (s *Session) NQESchemaAt(ctx context.Context, snapshotID string) (json.RawM
 }
 
 // NewestProcessedSnapshot is the network's current snapshot for schema and query purposes (Snapshots.LatestProcessed).
-func (s *Session) NewestProcessedSnapshot(ctx context.Context, networkID string) (*forward.Snapshot, error) {
+func (s *Session) NewestProcessedSnapshot(ctx context.Context, networkID string) (*ports.Snapshot, error) {
 	sn, _, err := s.Client.Snapshots.LatestProcessed(ctx, networkID)
 	return sn, err
 }
 
 // MissingPermission reports the org or network permission Forward's error names, if any (forward.MissingPermission).
-func MissingPermission(err error) (string, bool) { return forward.MissingPermission(err) }
+func MissingPermission(err error) (string, bool) { return session.MissingPermission(err) }

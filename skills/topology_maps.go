@@ -7,29 +7,29 @@ import (
 	"sort"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // networkMaps reads a network's saved Network Maps (custom diagrams Forward refreshes at every snapshot). Without map_id it lists the maps with their directory; with map_id it reads one map and
 // says which of the devices placed on it the snapshot has and which it lacks. Read only. The routes are Preview and need VIEW_NETWORK_MAPS: a refusal comes back as an error the caller words, so an empty
 // list from a successful read means no maps are saved, and a failed read means nothing.
-func networkMaps(ctx context.Context, s *fwd.Session, in topologyInput, sid string) ([]map[string]any, map[string]any, []string, error) {
+func networkMaps(ctx context.Context, s session.Session, in topologyInput, sid string) ([]map[string]any, map[string]any, []string, error) {
 	limits := []string{"saved network maps are read through Forward's Preview routes and need the VIEW_NETWORK_MAPS permission; maps belong to the network, and each is redrawn from the snapshot it is shown for"}
 	if in.MapID != "" {
 		return oneNetworkMap(ctx, s, in, sid, limits)
 	}
-	maps, _, err := s.Client.NetworkMaps.List(ctx, in.NetworkID)
+	maps, _, err := s.API().NetworkMaps.List(ctx, in.NetworkID)
 	if err != nil {
 		return nil, nil, nil, err
 	}
 	dirOf := map[string]string{}
 	extra := map[string]any{}
-	dirs, _, derr := s.Client.NetworkMaps.Directories(ctx, in.NetworkID)
+	dirs, _, derr := s.API().NetworkMaps.Directories(ctx, in.NetworkID)
 	switch {
-	case derr != nil && errors.Is(derr, forward.ErrFeatureGated):
+	case derr != nil && errors.Is(derr, domain.ErrFeatureGated):
 		limits = append(limits, "map directories are switched off for this organization (the NETWORK_MAP_DIRECTORIES setting), so rows carry no directory")
 	case derr != nil:
 		limits = append(limits, "the map directories could not be read ("+derr.Error()+"), so rows carry no directory")
@@ -63,16 +63,16 @@ func networkMaps(ctx context.Context, s *fwd.Session, in topologyInput, sid stri
 }
 
 // oneNetworkMap compares the devices placed on one map with the devices the snapshot has: the stored coverage against what the snapshot can draw.
-func oneNetworkMap(ctx context.Context, s *fwd.Session, in topologyInput, sid string, limits []string) ([]map[string]any, map[string]any, []string, error) {
-	m, _, err := s.Client.NetworkMaps.GetWithDirectory(ctx, in.NetworkID, in.MapID)
+func oneNetworkMap(ctx context.Context, s session.Session, in topologyInput, sid string, limits []string) ([]map[string]any, map[string]any, []string, error) {
+	m, _, err := s.API().NetworkMaps.GetWithDirectory(ctx, in.NetworkID, in.MapID)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	snap, _, err := s.Client.NetworkMaps.Snapshot(ctx, in.NetworkID, in.MapID, sid)
+	snap, _, err := s.API().NetworkMaps.Snapshot(ctx, in.NetworkID, in.MapID, sid)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	have := map[string]forward.NetworkMapSnapshotDevice{}
+	have := map[string]domain.NetworkMapSnapshotDevice{}
 	for _, d := range snap.Devices {
 		have[strings.ToLower(d.Name)] = d
 	}

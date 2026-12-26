@@ -6,8 +6,10 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/model"
+	"github.com/forwardnetworks/fwdctl/modelport"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // allDevicesQuery reads every device's outcome and platform (not only the failed ones), so failures can be set against how many devices of that platform there are.
@@ -44,12 +46,12 @@ func (d deviceOutcome) failed() bool { return d.stage == "collection" || d.stage
 
 func (d deviceOutcome) category() string {
 	if d.stage == "collection" {
-		return fwd.FailureCategory(d.typ)
+		return model.FailureCategory(d.typ)
 	}
 	return "processing"
 }
 
-func readOutcomes(ctx context.Context, s *fwd.Session, networkID, snapshotID string) ([]deviceOutcome, bool, error) {
+func readOutcomes(ctx context.Context, s session.Session, networkID, snapshotID string) ([]deviceOutcome, bool, error) {
 	rows, _, trunc, err := s.RunNQEAll(ctx, networkID, snapshotID, allDevicesQuery, maxModelRows)
 	if err != nil {
 		return nil, false, err
@@ -89,13 +91,13 @@ func groupKey(d deviceOutcome, by string) string {
 
 // failureRollup is view devices with group_by: failures per vendor, OS, OS version or model against the devices of that platform, which is how a parser regression on one
 // software version shows up.
-func failureRollup(ctx context.Context, s *fwd.Session, in collectionInput, cx result.Context) (result.Result, error) {
+func failureRollup(ctx context.Context, s session.Session, in collectionInput, cx result.Context) (result.Result, error) {
 	switch in.GroupBy {
 	case "vendor", "os", "os_version", "model":
 	default:
 		return result.Result{}, fmt.Errorf("%w: group_by must be vendor, os, os_version or model", ErrInvalidInput)
 	}
-	devs, trunc, err := readOutcomes(ctx, s, in.NetworkID, fwd.SnapshotID(cx))
+	devs, trunc, err := readOutcomes(ctx, s, in.NetworkID, modelport.SnapshotID(cx))
 	if err != nil {
 		return result.Result{}, err
 	}
@@ -160,7 +162,7 @@ func failureRollup(ctx context.Context, s *fwd.Session, in collectionInput, cx r
 }
 
 // previousSnapshotID finds the newest processed, non-predicted snapshot created before sid (by creation time, so the order Forward lists them in does not matter).
-func previousSnapshotID(ctx context.Context, s *fwd.Session, networkID, sid string) (string, error) {
+func previousSnapshotID(ctx context.Context, s session.Session, networkID, sid string) (string, error) {
 	list, err := s.Snapshots(ctx, networkID)
 	if err != nil {
 		return "", err
@@ -173,7 +175,7 @@ func previousSnapshotID(ctx context.Context, s *fwd.Session, networkID, sid stri
 	}
 	best, bestAt := "", ""
 	for _, sn := range list {
-		if string(sn.ID) == sid || sn.State != "PROCESSED" || fwd.IsPredicted(&sn) || sn.CreatedAt == "" || (cur != "" && sn.CreatedAt >= cur) {
+		if string(sn.ID) == sid || sn.State != "PROCESSED" || session.IsPredicted(&sn) || sn.CreatedAt == "" || (cur != "" && sn.CreatedAt >= cur) {
 			continue
 		}
 		if sn.CreatedAt > bestAt {
@@ -184,10 +186,10 @@ func previousSnapshotID(ctx context.Context, s *fwd.Session, networkID, sid stri
 }
 
 // failureCompare is view devices with compare_to: which devices fail now that did not before, which recovered, and whether a new failure follows a software version change.
-func failureCompare(ctx context.Context, s *fwd.Session, in collectionInput, cx result.Context) (result.Result, error) {
+func failureCompare(ctx context.Context, s session.Session, in collectionInput, cx result.Context) (result.Result, error) {
 	before := in.CompareTo
 	if before == "previous" {
-		p, err := previousSnapshotID(ctx, s, in.NetworkID, fwd.SnapshotID(cx))
+		p, err := previousSnapshotID(ctx, s, in.NetworkID, modelport.SnapshotID(cx))
 		if err != nil {
 			return result.Result{}, err
 		}
@@ -196,16 +198,16 @@ func failureCompare(ctx context.Context, s *fwd.Session, in collectionInput, cx 
 		}
 		before = p
 	}
-	if before == fwd.SnapshotID(cx) {
+	if before == modelport.SnapshotID(cx) {
 		return result.Result{}, fmt.Errorf("%w: compare_to is the snapshot itself", ErrInvalidInput)
 	}
 	if sn, err := s.Snapshot(ctx, in.NetworkID, before); err != nil {
 		return result.Result{}, err
-	} else if sn == nil || !fwd.IsReady(sn) {
+	} else if sn == nil || !session.IsReady(sn) {
 		return result.NewUnknown(collectionFailureName, fmt.Sprintf("Snapshot %s is not a processed snapshot of this network, so it cannot be compared", before), cx,
 			[]string{"compare_to must be a processed snapshot of the same network"}, result.Options{})
 	}
-	now, t1, err := readOutcomes(ctx, s, in.NetworkID, fwd.SnapshotID(cx))
+	now, t1, err := readOutcomes(ctx, s, in.NetworkID, modelport.SnapshotID(cx))
 	if err != nil {
 		return result.Result{}, err
 	}

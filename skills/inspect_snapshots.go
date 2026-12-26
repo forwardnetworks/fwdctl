@@ -5,13 +5,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
+	"github.com/forwardnetworks/forward-go-sdk/ports"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/modelport"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const inspectSnapshotsName = "inspect-snapshots"
@@ -30,7 +33,7 @@ type inspectSnapshotsInput struct {
 
 // inspectSnapshots is how a caller picks the right before and after: which snapshots exist, which is the newest one worth
 // reading, which are predictions, and how complete one is.
-func inspectSnapshots(ctx context.Context, s *fwd.Session, raw json.RawMessage) (result.Result, error) {
+func inspectSnapshots(ctx context.Context, s session.Session, raw json.RawMessage) (result.Result, error) {
 	var in inspectSnapshotsInput
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return result.Result{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
@@ -63,7 +66,7 @@ func inspectSnapshots(ctx context.Context, s *fwd.Session, raw json.RawMessage) 
 		const maxSets = 40
 		extra, read, total, perr := s.UnlistedPredictions(ctx, in.NetworkID, listed, maxSets)
 		switch {
-		case perr != nil && (forward.IsStatus(perr, 404) || forward.IsStatus(perr, 403)):
+		case perr != nil && (ports.IsStatus(perr, 404) || ports.IsStatus(perr, 403)):
 			// no Predict here, or this login cannot read change sets: nothing to add and nothing worth saying
 		case perr != nil:
 			predictNote = "predictions still being processed are not in Forward's network snapshot list, and the change sets could not be read to find them (" + perr.Error() + ")"
@@ -147,8 +150,8 @@ func inspectSnapshots(ctx context.Context, s *fwd.Session, raw json.RawMessage) 
 		Evidence:    []result.Evidence{result.NewEvidence(result.EvCollection, "listSnapshots", nil, detail, finding)}})
 }
 
-func snapshotDetail(ctx context.Context, s *fwd.Session, in inspectSnapshotsInput, all []forward.Snapshot, unlisted map[string]bool, cx result.Context) (result.Result, error) {
-	var sn *forward.Snapshot
+func snapshotDetail(ctx context.Context, s session.Session, in inspectSnapshotsInput, all []domain.Snapshot, unlisted map[string]bool, cx result.Context) (result.Result, error) {
+	var sn *domain.Snapshot
 	for i := range all {
 		if string(all[i].ID) == in.SnapshotID {
 			sn = &all[i]
@@ -156,7 +159,7 @@ func snapshotDetail(ctx context.Context, s *fwd.Session, in inspectSnapshotsInpu
 	}
 	if sn == nil { // the list above reads the first change sets only: search every change set for this one id
 		if p, cs, err := s.FindPredictedSnapshot(ctx, in.NetworkID, in.SnapshotID, ""); err == nil && p != nil {
-			p.ChangeSetID = forward.Identifier(cs)
+			p.ChangeSetID = domain.Identifier(cs)
 			sn, unlisted[in.SnapshotID] = p, true
 		}
 	}
@@ -165,7 +168,7 @@ func snapshotDetail(ctx context.Context, s *fwd.Session, in inspectSnapshotsInpu
 			[]string{"no such snapshot in this network (ids are matched exactly); list the snapshots first"}, result.Options{})
 	}
 	sid := string(sn.ID)
-	cx = fwd.Context(in.NetworkID, sn)
+	cx = modelport.SnapshotContext(in.NetworkID, sn)
 	detail := snapshotRow(*sn, "")
 	var limits []string
 	if sn.State != "PROCESSED" {
@@ -173,6 +176,12 @@ func snapshotDetail(ctx context.Context, s *fwd.Session, in inspectSnapshotsInpu
 	}
 	if sn.State == "UNPROCESSED" {
 		limits = append(limits, staleAfterUpgradeLimit)
+	}
+	switch {
+	case !finalState(sn.State):
+		limits = append(limits, "the snapshot is still being processed; to wait for it: "+snapshotWaitHint(in.NetworkID, sid, false))
+	case sn.State == "PROCESSED" && advancedState(*sn) == domain.AdvancedReachabilityProcessing:
+		limits = append(limits, "advanced reachability is still computing; to wait for it: "+snapshotWaitHint(in.NetworkID, sid, true))
 	}
 	if unlisted[sid] {
 		detail["listed_with_network_snapshots"] = false
@@ -238,10 +247,10 @@ func snapshotDetail(ctx context.Context, s *fwd.Session, in inspectSnapshotsInpu
 	}
 	return result.Build(inspectSnapshotsName, status, finding, conf, cx, result.Options{Limits: limits,
 		NextActions: []string{"investigate-collection-failure", "inspect-inventory"},
-		Evidence:    []result.Evidence{result.NewEvidence(result.EvCollection, "getSnapshot", fwd.SnapshotIDPtr(sn), detail, finding)}})
+		Evidence:    []result.Evidence{result.NewEvidence(result.EvCollection, "getSnapshot", session.SnapshotIDPtr(sn), detail, finding)}})
 }
 
-func snapshotRow(sn forward.Snapshot, latestReadable string) map[string]any {
+func snapshotRow(sn domain.Snapshot, latestReadable string) map[string]any {
 	row := map[string]any{"id": string(sn.ID), "state": sn.State, "kind": kindOf(sn)}
 	row["advanced_reachability"] = map[string]any{"state": advancedState(sn)}
 	// at is when the data was collected (createdAt); a reprocess changes processedAt but never createdAt, so a week-old snapshot reprocessed today is still a week old
@@ -278,7 +287,7 @@ func snapshotRow(sn forward.Snapshot, latestReadable string) map[string]any {
 	return row
 }
 
-func kindOf(sn forward.Snapshot) string {
+func kindOf(sn domain.Snapshot) string {
 	switch {
 	case sn.Predicted():
 		return "predicted"
@@ -292,7 +301,7 @@ func kindOf(sn forward.Snapshot) string {
 
 // snapCreated is when the snapshot's data was collected: createdAt, which a reprocess keeps. Forward orders snapshots, and a backdate reaches "from the snapshot's
 // creation instant", by this, so "newest" and "which snapshots a backdate affects" use it, never processedAt.
-func snapCreated(sn forward.Snapshot) string {
+func snapCreated(sn domain.Snapshot) string {
 	if sn.CreatedAt != "" {
 		return sn.CreatedAt
 	}
@@ -300,7 +309,7 @@ func snapCreated(sn forward.Snapshot) string {
 }
 
 // snapTime is the last time the snapshot was processed (createdAt when it never was): what a snapshot that is being worked on right now has been at since.
-func snapTime(sn forward.Snapshot) string {
+func snapTime(sn domain.Snapshot) string {
 	if sn.ProcessedAt != "" {
 		return sn.ProcessedAt
 	}
@@ -327,6 +336,16 @@ func finalState(state string) bool {
 // maxProcessingReads bounds the progress reads of one listing (two calls each).
 const maxProcessingReads = 5
 
+// snapshotWaitHint names the CLI command that waits for a snapshot (and, with adv, its advanced reachability) to reach a final state. A skill call
+// returns at once and cannot wait for hours, so a caller that needs the end state runs this, rather than polling this skill in a loop of its own.
+func snapshotWaitHint(networkID, snapshotID string, adv bool) string {
+	cmd := "fwdctl wait snapshot --network " + networkID + " --snapshot " + snapshotID
+	if adv {
+		cmd += " --advanced-reachability"
+	}
+	return "run `" + cmd + " --follow --timeout 12h` (in the background for a long run: it prints progress and exits on a final state, its last line a JSON object with the state; exit 0 PROCESSED, 1 failed, 2 timeout or unknown) instead of polling this skill in a loop"
+}
+
 // nowFunc is the clock for elapsed time (replaced in tests).
 var nowFunc = time.Now
 
@@ -335,7 +354,7 @@ const estimateNote = "an estimate from earlier runs of this network, not a promi
 // processingDetail reads Forward's progress for a snapshot that is not in a final state: when processing started (the earliest stage start, because a REPROCESS keeps the snapshot's
 // original createdAt), how long it has run, the stage computing now, every stage with its state, and Forward's own estimate of the total. A call that fails or is not served is
 // said in the limits, never left out.
-func processingDetail(ctx context.Context, s *fwd.Session, sn forward.Snapshot) (map[string]any, []string) {
+func processingDetail(ctx context.Context, s session.Session, sn domain.Snapshot) (map[string]any, []string) {
 	out := map[string]any{}
 	var limits []string
 	prog, err := s.SnapshotProgress(ctx, string(sn.ID))
@@ -346,7 +365,7 @@ func processingDetail(ctx context.Context, s *fwd.Session, sn forward.Snapshot) 
 		}
 		return nil, []string{"processing progress could not be read (GET /api/snapshots/{id}/progress: " + why + "); age_seconds is since createdAt, which a reprocess keeps from the original creation, so it is not the time spent in the current run"}
 	}
-	var earliest time.Time
+	var earliest, computingUpdated time.Time
 	stages := make([]map[string]any, 0, len(prog.Stages))
 	for _, st := range prog.Stages {
 		row := map[string]any{"stage": st.Stage, "state": st.OperationState}
@@ -359,9 +378,15 @@ func processingDetail(ctx context.Context, s *fwd.Session, sn forward.Snapshot) 
 		if st.NumObjects != nil {
 			row["objects"] = *st.NumObjects
 		}
+		if t, ok := st.UpdatedAt(); ok {
+			row["updated_at"] = t.UTC().Format(time.RFC3339)
+		}
 		if st.OperationState == "COMPUTING" {
 			if _, set := out["stage"]; !set {
 				out["stage"], out["stage_state"] = st.Stage, st.OperationState
+				if t, ok := st.UpdatedAt(); ok {
+					computingUpdated = t
+				}
 			}
 		}
 		stages = append(stages, row)
@@ -390,12 +415,49 @@ func processingDetail(ctx context.Context, s *fwd.Session, sn forward.Snapshot) 
 	} else {
 		limits = append(limits, "Forward gave no processing-time estimate for this snapshot")
 	}
+	limits = append(limits, likelyStuck(out, earliest, computingUpdated)...)
 	return out, limits
+}
+
+// stuckFactor and stuckSilence are the likely_stuck rule: the run has gone on more than stuckFactor times Forward's estimate, and the stage computing now
+// has not reported for stuckSilence. One read cannot see an object count stay flat, so a stage that stopped reporting stands in for it.
+const (
+	stuckFactor  = 3
+	stuckSilence = 30 * time.Minute
+)
+
+// likelyStuck sets processing.likely_stuck: true when both parts of the rule hold, false when either clearly does not, and null (unknown, never false)
+// when what it needs is missing. Forward exposes no worker, heap or log for a run, so this is a flag to look closer, not a diagnosis.
+func likelyStuck(out map[string]any, started, updated time.Time) []string {
+	const rule = "likely_stuck is true when the run has gone on more than 3 times Forward's estimate and the stage computing now has not reported for 30 minutes or more; one read cannot see an object count stay flat, so read again: a moving updated_at or objects means it is progressing. Forward gives no API for the worker running it, its heap or its log, so this flag is where a non-admin read ends"
+	now := nowFunc()
+	if !updated.IsZero() {
+		out["minutes_since_update"] = max(int64(now.Sub(updated)/time.Minute), 0)
+	}
+	est, hasEst := out["estimate_total_seconds"].(int64)
+	switch {
+	case out["stage"] == nil:
+		out["likely_stuck"] = nil
+		return []string{"likely_stuck is unknown: no stage is computing now. " + rule}
+	case !updated.IsZero() && now.Sub(updated) < stuckSilence:
+		out["likely_stuck"] = false
+	case !started.IsZero() && hasEst && est > 0 && now.Sub(started) <= time.Duration(stuckFactor*est)*time.Second:
+		out["likely_stuck"] = false
+	case started.IsZero() || !hasEst || est <= 0:
+		out["likely_stuck"] = nil
+		return []string{"likely_stuck is unknown: the run has no start time or Forward gave no estimate to compare with. " + rule}
+	case updated.IsZero():
+		out["likely_stuck"] = nil
+		return []string{"likely_stuck is unknown: the stage computing now has never reported an update time. " + rule}
+	default:
+		out["likely_stuck"] = true
+	}
+	return []string{rule}
 }
 
 // advancedState is the snapshot's advanced reachability state exactly as Forward reports it (the analysis that internet exposure needs). An empty field is said, not
 // shown as a state.
-func advancedState(sn forward.Snapshot) string {
+func advancedState(sn domain.Snapshot) string {
 	if sn.AdvancedReachabilityState == "" {
 		return "NOT_REPORTED"
 	}
@@ -406,15 +468,15 @@ func advancedState(sn forward.Snapshot) string {
 func advancedMeaning(state string) string {
 	const lead = "advanced_reachability.state "
 	switch state {
-	case forward.AdvancedReachabilityUnprocessed:
+	case domain.AdvancedReachabilityUnprocessed:
 		return lead + "UNPROCESSED means advanced reachability was never computed for this snapshot (it is not 'still running': that is PROCESSING), so internet exposure (internet_addressable) is unavailable for it until it is computed; a month-old snapshot that is still UNPROCESSED never ran it. Whether it starts by itself depends on the organization property ADVANCED_REACHABILITY_ANALYSIS (ASYNC starts it after processing; ON_DEMAND, the default, only on request). A reprocess clears it back to UNPROCESSED"
-	case forward.AdvancedReachabilityProcessing:
+	case domain.AdvancedReachabilityProcessing:
 		return lead + "PROCESSING means it is computing now; internet exposure appears once it is PROCESSED"
-	case forward.AdvancedReachabilityProcessed:
+	case domain.AdvancedReachabilityProcessed:
 		return lead + "PROCESSED means it was computed, so internet exposure can be read for this snapshot"
-	case forward.AdvancedReachabilityTimedOut:
+	case domain.AdvancedReachabilityTimedOut:
 		return lead + "TIMED_OUT is a final state: a time limit ended it. Forward reports one combined ADVANCED_REACHABILITY stage (the analysis has two parts, a DAG and a DAG merge), so it does not say which part ended it or which timeout property applied (the organization's REACHABILITY_TIMEOUT_MINUTES and FLOWLET_COMPUTATION_TIMEOUT_MINS are the time limits it has); compare the elapsed time with them. It will not run again by itself, and asking again is ignored by Forward until the snapshot is reprocessed"
-	case forward.AdvancedReachabilityFailed, forward.AdvancedReachabilityCanceled:
+	case domain.AdvancedReachabilityFailed, domain.AdvancedReachabilityCanceled:
 		return lead + state + " is a final state: it will not run again by itself, and asking again is ignored by Forward until the snapshot is reprocessed"
 	}
 	return lead + state + " is not a state this skill knows; read it as unknown"
@@ -422,7 +484,7 @@ func advancedMeaning(state string) string {
 
 // readAdvancedStage adds the ADVANCED_REACHABILITY stage of Forward's processing progress (its state, when it started and when it last reported) to the snapshot's
 // advanced_reachability item. A failed read is said, never dropped.
-func readAdvancedStage(ctx context.Context, s *fwd.Session, sid string, a map[string]any) []string {
+func readAdvancedStage(ctx context.Context, s session.Session, sid string, a map[string]any) []string {
 	prog, err := s.SnapshotProgress(ctx, sid)
 	if err != nil || prog == nil {
 		why := "no answer"
@@ -436,19 +498,90 @@ func readAdvancedStage(ctx context.Context, s *fwd.Session, sid string, a map[st
 			continue
 		}
 		a["stage_state"] = st.OperationState
-		if t, ok := st.StartedAt(); ok {
-			a["started_at"] = t.UTC().Format(time.RFC3339)
+		started, hasStart := st.StartedAt()
+		if hasStart {
+			a["started_at"] = started.UTC().Format(time.RFC3339)
 		}
-		if t, ok := st.UpdatedAt(); ok {
-			a["updated_at"] = t.UTC().Format(time.RFC3339)
+		updated, hasUpd := st.UpdatedAt()
+		if hasUpd {
+			a["updated_at"] = updated.UTC().Format(time.RFC3339)
 		}
-		return nil
+		if st.NumObjects != nil {
+			a["objects"] = *st.NumObjects
+		}
+		if a["state"] != domain.AdvancedReachabilityProcessing {
+			return nil
+		}
+		return advancedRunning(ctx, s, sid, st.OperationState, a, started, hasStart, updated, hasUpd, prog.Stages)
 	}
 	return []string{"snapshot " + sid + ": Forward's progress has no ADVANCED_REACHABILITY stage, so only the snapshot's own advanced_reachability.state is shown"}
 }
 
+// advancedRunning says how long a running advanced reachability stage has run, when it last reported, and how that compares with the
+// organization's REACHABILITY_TIMEOUT_MINUTES. Forward reports no percentage, ETA or worker for the stage, and its jobs list needs a
+// system administrator, so this is all a non-admin can see. A failed read of the limit is said, never taken as no limit.
+func advancedRunning(ctx context.Context, s session.Session, sid, opState string, a map[string]any, started time.Time, hasStart bool, updated time.Time, hasUpd bool, stages []domain.SnapshotProgressStage) []string {
+	now := time.Now()
+	var elapsed int64
+	var line string
+	if hasStart {
+		elapsed = int64(now.Sub(started) / time.Minute)
+		a["elapsed_minutes"] = elapsed
+		line = fmt.Sprintf("snapshot %s: advanced reachability (%s) has been running for %d minute(s), since %s", sid, opState, elapsed, started.UTC().Format(time.RFC3339))
+	} else {
+		// The stage cannot start before the REACHABILITY stage finished, so the time since then is an upper bound (on demand it may have started much later).
+		var reachEnd time.Time
+		for _, st := range stages {
+			if st.Stage == "REACHABILITY" {
+				if t, ok := st.UpdatedAt(); ok {
+					reachEnd = t
+				}
+			}
+		}
+		if reachEnd.IsZero() {
+			line = "snapshot " + sid + ": advanced reachability is PROCESSING but its stage (" + opState + ") reports no start time and the REACHABILITY stage no end, so how long it has run is UNKNOWN"
+		} else {
+			elapsed = int64(now.Sub(reachEnd) / time.Minute)
+			a["elapsed_minutes_at_most"] = elapsed
+			line = fmt.Sprintf("snapshot %s: advanced reachability (%s) reports no start time; it cannot have started before the REACHABILITY stage finished at %s, so it has run at most %d minute(s) (less if it was requested later)", sid, opState, reachEnd.UTC().Format(time.RFC3339), elapsed)
+		}
+	}
+	if est, err := s.SnapshotProcessEstimate(ctx, sid); err == nil && est != nil {
+		if ms, ok := est.StageToDurationMillis["ADVANCED_REACHABILITY"]; ok && ms > 0 {
+			a["estimate_minutes"] = int64(ms) / 60000
+			line += fmt.Sprintf("; Forward's estimate of %d minute(s) for this stage comes from earlier runs of this network", int64(ms)/60000)
+		}
+	}
+	if hasUpd {
+		since := int64(now.Sub(updated) / time.Minute)
+		a["minutes_since_update"] = since
+		line += fmt.Sprintf("; the stage last reported %d minute(s) ago", since)
+	}
+	if n, ok := a["objects"]; ok {
+		line += fmt.Sprintf(" with %v object(s)", n)
+	}
+	line += ". Forward reports no percentage or ETA for this stage and no worker, and its jobs list needs a system administrator; read this again later: an updated_at or object count that moves means it is progressing"
+	eff, err := s.EffectiveOrgConfig(ctx)
+	limit := ""
+	if err == nil {
+		limit = strings.TrimSpace(eff["reachability_timeout_minutes"])
+	}
+	switch {
+	case err != nil:
+		line += "; the organization property REACHABILITY_TIMEOUT_MINUTES could not be read (" + err.Error() + "), so how this compares with the time limit is UNKNOWN"
+	case limit == "":
+		line += "; Forward did not return REACHABILITY_TIMEOUT_MINUTES, so how this compares with the time limit is UNKNOWN"
+	default:
+		line += "; the organization property REACHABILITY_TIMEOUT_MINUTES is " + limit
+		if m, perr := strconv.ParseInt(limit, 10, 64); perr == nil && hasStart && elapsed > m {
+			line += fmt.Sprintf(": it has run longer than that (%d > %d). Forward documents the property only by name, so whether it bounds this whole stage is inferred; a run well past it that still reports PROCESSING may be stuck", elapsed, m)
+		}
+	}
+	return []string{line}
+}
+
 // advancedLimits reads the stage for the first rows of a listing (one call each) and says what UNPROCESSED means when any listed snapshot has it.
-func advancedLimits(ctx context.Context, s *fwd.Session, win []map[string]any, byID map[string]map[string]any, all []forward.Snapshot) []string {
+func advancedLimits(ctx context.Context, s session.Session, win []map[string]any, byID map[string]map[string]any, all []domain.Snapshot) []string {
 	var limits []string
 	state := map[string]string{}
 	for _, sn := range all {
@@ -458,7 +591,7 @@ func advancedLimits(ctx context.Context, s *fwd.Session, win []map[string]any, b
 	unprocessed := false
 	for i, r := range win {
 		id := str(r["id"])
-		if state[id] == forward.AdvancedReachabilityUnprocessed {
+		if state[id] == domain.AdvancedReachabilityUnprocessed {
 			unprocessed = true
 		}
 		a, ok := byID[id]["advanced_reachability"].(map[string]any)
@@ -472,7 +605,7 @@ func advancedLimits(ctx context.Context, s *fwd.Session, win []map[string]any, b
 		limits = append(limits, fmt.Sprintf("the ADVANCED_REACHABILITY stage detail is read for the first %d snapshots of a listing; every row carries its advanced_reachability.state, and snapshot_id reads one in full", maxProcessingReads))
 	}
 	if unprocessed {
-		limits = append(limits, advancedMeaning(forward.AdvancedReachabilityUnprocessed))
+		limits = append(limits, advancedMeaning(domain.AdvancedReachabilityUnprocessed))
 	}
 	return limits
 }

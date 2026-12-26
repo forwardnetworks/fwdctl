@@ -5,14 +5,15 @@ import (
 	"fmt"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/model"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // planEndpoint manages a network's endpoints: the hosts and devices Forward collects that are not classic network devices (a Linux host over SSH, an SNMP or HTTP device). A create is idempotent by name:
 // the same definition again is reported as already done, a different one is refused (use update). Credentials, profiles and jump servers are referred to by id.
-func planEndpoint(ctx context.Context, s *fwd.Session, in editSourceInput) (*networkPlan, error) {
+func planEndpoint(ctx context.Context, s session.Session, in editSourceInput) (*networkPlan, error) {
 	if err := noSecretInputs(in); err != nil {
 		return nil, err
 	}
@@ -20,7 +21,7 @@ func planEndpoint(ctx context.Context, s *fwd.Session, in editSourceInput) (*net
 	if err != nil {
 		return nil, err
 	}
-	find := func(name string) *forward.Endpoint {
+	find := func(name string) *domain.Endpoint {
 		for i := range cur {
 			if cur[i].Name == name {
 				return &cur[i]
@@ -79,8 +80,8 @@ func planEndpoint(ctx context.Context, s *fwd.Session, in editSourceInput) (*net
 		if proto != "" && proto != "SSH" && proto != "TELNET" {
 			return nil, fmt.Errorf("%w: protocol %q is not one of SSH, TELNET", ErrInvalidInput, def.Protocol)
 		}
-		ep := forward.Endpoint{Type: typ, Name: def.Name, Host: def.Host, Port: def.Port, Protocol: proto, CredentialID: def.CredentialID, ProfileID: def.ProfileID, JumpServerID: def.JumpServerID,
-			Collect: def.Collect, CollectorID: forward.Identifier(def.CollectorID), Note: def.Note, DisableSSLValidation: def.NoSSLValidate}
+		ep := domain.Endpoint{Type: typ, Name: def.Name, Host: def.Host, Port: def.Port, Protocol: proto, CredentialID: def.CredentialID, ProfileID: def.ProfileID, JumpServerID: def.JumpServerID,
+			Collect: def.Collect, CollectorID: domain.Identifier(def.CollectorID), Note: def.Note, DisableSSLValidation: def.NoSSLValidate}
 		if def.FullLog != nil {
 			ep.FullCollect = *def.FullLog
 		}
@@ -98,7 +99,7 @@ func planEndpoint(ctx context.Context, s *fwd.Session, in editSourceInput) (*net
 			undo:   "delete it (edit-source object endpoint action delete, confirm its name)",
 			limits: []string{"credentials, profiles and jump servers are referred to by id (inspect-platform area credentials; inspect-collection view config lists the endpoint profiles); it is collected from the next collection"},
 			do: func(ctx context.Context) error {
-				_, err := s.Client.Endpoints.AddBatch(ctx, in.NetworkID, typ, []forward.Endpoint{ep})
+				_, err := s.API().Endpoints.AddBatch(ctx, in.NetworkID, typ, []domain.Endpoint{ep})
 				return err
 			},
 			verify: listed(def.Name)}, nil
@@ -114,7 +115,7 @@ func planEndpoint(ctx context.Context, s *fwd.Session, in editSourceInput) (*net
 		if def.Name != "" || def.Type != "" || def.Port != 0 || def.Note != "" || def.FullLog != nil || def.LargeRTT != nil || def.NoSSLValidate != nil {
 			return nil, fmt.Errorf("%w: update can change host, protocol, credentialId, profileId, jumpServerId, collect and collectorId", ErrInvalidInput)
 		}
-		patch := forward.EndpointPatch{Collect: def.Collect}
+		patch := domain.EndpointPatch{Collect: def.Collect}
 		set := func(v string, to **string) {
 			if v != "" {
 				x := v
@@ -127,10 +128,10 @@ func planEndpoint(ctx context.Context, s *fwd.Session, in editSourceInput) (*net
 		set(def.ProfileID, &patch.ProfileID)
 		set(def.JumpServerID, &patch.JumpServerID)
 		set(def.CollectorID, &patch.CollectorID)
-		before, _ := fwd.Generic(have)
+		before, _ := model.Generic(have)
 		return &networkPlan{target: fmt.Sprintf("update endpoint %q on network %s", in.Name, in.NetworkID), action: "update_endpoint", before: before, after: def, reversible: true, undo: "update it back with the before values",
 			do: func(ctx context.Context) error {
-				_, err := s.Client.Endpoints.Patch(ctx, in.NetworkID, in.Name, have.Type, patch)
+				_, err := s.API().Endpoints.Patch(ctx, in.NetworkID, in.Name, have.Type, patch)
 				return err
 			}}, nil
 	case "delete":
@@ -141,13 +142,13 @@ func planEndpoint(ctx context.Context, s *fwd.Session, in editSourceInput) (*net
 		if have == nil {
 			return nil, nil
 		}
-		before, _ := fwd.Generic(have)
+		before, _ := model.Generic(have)
 		name := in.Name
 		return &networkPlan{target: fmt.Sprintf("delete endpoint %q from network %s", name, in.NetworkID), action: "delete_endpoint", before: before, reversible: true, confirm: name,
 			undo:   "add it again with the before values (edit-source object endpoint action create)",
 			limits: []string{"removing an endpoint stops it being collected; past snapshots keep it"},
 			do: func(ctx context.Context) error {
-				_, err := s.Client.Endpoints.Delete(ctx, in.NetworkID, name)
+				_, err := s.API().Endpoints.Delete(ctx, in.NetworkID, name)
 				return err
 			},
 			verify: func(ctx context.Context) (bool, any, error) {
@@ -155,5 +156,5 @@ func planEndpoint(ctx context.Context, s *fwd.Session, in editSourceInput) (*net
 				return !ok, got, err
 			}}, nil
 	}
-	return nil, fmt.Errorf("%w: object endpoint takes action create, update or delete", ErrInvalidInput)
+	return nil, refuseAction(in.Object)
 }

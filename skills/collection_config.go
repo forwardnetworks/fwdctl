@@ -10,10 +10,11 @@ import (
 	"strings"
 	"time"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
+	"github.com/forwardnetworks/forward-go-sdk/ports"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const collectionConfigName = collectionName
@@ -39,7 +40,7 @@ type collectionConfigInput struct {
 
 // inspectCollectionConfig states what Forward is told to collect: devices, endpoints, jump servers and proxies. It never reads a
 // credential: a device shows only whether a credential is set unless the device input asks for the full record, which adds login IDS (never a value, never a username or secret).
-func inspectCollectionConfig(ctx context.Context, s *fwd.Session, raw json.RawMessage) (result.Result, error) {
+func inspectCollectionConfig(ctx context.Context, s session.Session, raw json.RawMessage) (result.Result, error) {
 	var in collectionConfigInput
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return result.Result{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
@@ -77,7 +78,7 @@ func inspectCollectionConfig(ctx context.Context, s *fwd.Session, raw json.RawMe
 		detail["device_list_digest"] = hex.EncodeToString(sum[:8])
 		limits = append(limits, "each page re-reads the whole device list and cuts it from the list sorted by name; device_list_digest is a digest of every device name in that read, so pages with the same digest and device_count came from the same list. If they differ, devices were added or removed between the reads")
 		if in.Device != "" {
-			full := map[string]forward.ClassicDevice{}
+			full := map[string]domain.ClassicDevice{}
 			for _, d := range devs {
 				full[d.Name] = d
 			}
@@ -222,7 +223,7 @@ func inspectCollectionConfig(ctx context.Context, s *fwd.Session, raw json.RawMe
 		}
 		detail["proxies"] = rows
 	}
-	if sc, _, err := s.Client.CollectionSchedules.List(ctx, in.NetworkID); err != nil {
+	if sc, _, err := s.API().CollectionSchedules.List(ctx, in.NetworkID); err != nil {
 		limits = append(limits, "the collection schedules could not be read: "+err.Error())
 	} else {
 		read++
@@ -243,7 +244,7 @@ func inspectCollectionConfig(ctx context.Context, s *fwd.Session, raw json.RawMe
 			limits = append(limits, "schedules are as configured: Forward does not return a next run time, and an empty time zone means the organization's preferred zone. days_of_week is empty when every day applies or none was set")
 		}
 	}
-	if ca, _, err := s.Client.CloudAccounts.List(ctx, in.NetworkID); err != nil {
+	if ca, _, err := s.API().CloudAccounts.List(ctx, in.NetworkID); err != nil {
 		limits = append(limits, "the cloud setups could not be read: "+err.Error())
 	} else if len(ca) > 0 {
 		read++
@@ -291,8 +292,8 @@ func inspectCollectionConfig(ctx context.Context, s *fwd.Session, raw json.RawMe
 				capSeen = true
 				// the portal's URL and whether a CA is set, never the client certificate; a login without VIEW_DEVICE_CREDENTIALS gets a limit instead
 				if id := c.AWSCapCredentialID; id != "" {
-					if cred, _, cerr := s.Client.CloudAccounts.GetAWSCapCredential(ctx, in.NetworkID, id); cerr != nil {
-						if op, ok := forward.MissingPermission(cerr); ok {
+					if cred, _, cerr := s.API().CloudAccounts.GetAWSCapCredential(ctx, in.NetworkID, id); cerr != nil {
+						if op, ok := ports.MissingPermission(cerr); ok {
 							limits = append(limits, fmt.Sprintf("the access portal URL of %q could not be read: this login lacks %s", c.Name, op))
 						} else {
 							limits = append(limits, fmt.Sprintf("the access portal URL of %q could not be read: %v", c.Name, cerr))
@@ -321,7 +322,7 @@ func inspectCollectionConfig(ctx context.Context, s *fwd.Session, raw json.RawMe
 		}
 		limits = append(limits, "cloud_setups lists each cloud collection source with its configured regions and the result of its last connectivity TEST (not of the last collection: Forward keeps no per-setup collection outcome here). The regions decide which zones Forward keeps from the cloud's aggregated lists, so a missing instance can be a region that is not listed; collector errors during a collection are in investigate-collection-failure view exceptions, and inspect-inventory kind cloud_accounts shows whether each account was collected. Credentials are never read or shown")
 	}
-	if setups, _, err := s.Client.ControllerManagedSetups.ListWithTestResults(ctx, in.NetworkID); err != nil {
+	if setups, _, err := s.API().ControllerManagedSetups.ListWithTestResults(ctx, in.NetworkID); err != nil {
 		limits = append(limits, "the controller-managed setups could not be read: "+err.Error())
 	} else if len(setups) > 0 {
 		read++
@@ -342,7 +343,19 @@ func inspectCollectionConfig(ctx context.Context, s *fwd.Session, raw json.RawMe
 		detail["controller_setups"] = rows
 		limits = append(limits, "controller_setups lists each controller-managed setup with its controllers and managed devices and each device's last saved connectivity test (a result outlives the test that wrote it, so right after a test is queued you may still see the previous one: compare tested_at with when you queued it). A device with no error and no time is not a pass. The collector is the setup's, one for all its devices")
 	}
-	if dfs, _, err := s.Client.DataFiles.List(ctx); err != nil {
+	cloudRows, cloudRead, cloudErr := cloudManagedSetupRows(ctx, s, in.NetworkID)
+	switch {
+	case cloudErr != nil:
+		limits = append(limits, "the Meraki and Mist cloud-managed setups could not be read: "+cloudErr.Error())
+	case len(cloudRows) > 0:
+		read++
+		total += len(cloudRows)
+		detail["cloud_managed_setups"] = cloudRows
+		limits = append(limits, "cloud_managed_setups lists each Meraki and Mist setup: type, region, and for Meraki the private-API mode, collector, host count and the last saved connectivity test; "+merakiShapes)
+	case cloudRead:
+		limits = append(limits, fmt.Sprintf("network %s has no cloud-managed setups (Meraki or Mist); %s", in.NetworkID, merakiShapes))
+	}
+	if dfs, _, err := s.API().DataFiles.List(ctx); err != nil {
 		limits = append(limits, "the organization's data files could not be read: "+err.Error())
 	} else if len(dfs) > 0 {
 		read++
@@ -385,7 +398,7 @@ func inspectCollectionConfig(ctx context.Context, s *fwd.Session, raw json.RawMe
 			}
 			if !found {
 				limits = append(limits, fmt.Sprintf("data_file %q does not match any of the %d listed names; names are exact", in.DataFile, len(dfs)))
-			} else if inf, _, err := s.Client.DataFiles.Schema(ctx, in.DataFile); err != nil {
+			} else if inf, _, err := s.API().DataFiles.Schema(ctx, in.DataFile); err != nil {
 				limits = append(limits, fmt.Sprintf("the inferred schema of data_file %q could not be read: %v", in.DataFile, err))
 			} else {
 				preview := map[string]any{"name": in.DataFile, "data_format": inf.Inference.DataFormat, "warnings": inf.Inference.Warnings, "errors": inf.Inference.Errors}
@@ -416,7 +429,7 @@ func inspectCollectionConfig(ctx context.Context, s *fwd.Session, raw json.RawMe
 	} else if in.DataFile != "" {
 		limits = append(limits, fmt.Sprintf("data_file %q was given but this organization has no data files", in.DataFile))
 	}
-	if dcs, _, err := s.Client.DataConnectors.List(ctx, in.NetworkID, forward.DataConnectorReadOptions{Status: true}); err != nil {
+	if dcs, _, err := s.API().DataConnectors.List(ctx, in.NetworkID, domain.DataConnectorReadOptions{Status: true}); err != nil {
 		limits = append(limits, "the network's data connectors could not be read: "+err.Error())
 	} else if len(dcs.Connectors) > 0 {
 		read++
@@ -442,7 +455,7 @@ func inspectCollectionConfig(ctx context.Context, s *fwd.Session, raw json.RawMe
 		detail["data_connectors"] = rows
 		limits = append(limits, fmt.Sprintf("data_connectors: %d on this network; a connector is a per-network HTTP source the Collector polls each collection, stored as network.dataConnectors (unlike a data file, which is organization-wide). status reflects snapshot %s; give data_connector to see one's endpoints and last connectivity test result. Credentials are never read or shown, only whether one is set", len(dcs.Connectors), dcs.SnapshotID))
 		if in.DataConnector != "" {
-			var found *forward.DataConnector
+			var found *domain.DataConnector
 			for i := range dcs.Connectors {
 				if dcs.Connectors[i].Name == in.DataConnector {
 					found = &dcs.Connectors[i]
@@ -450,7 +463,7 @@ func inspectCollectionConfig(ctx context.Context, s *fwd.Session, raw json.RawMe
 			}
 			if found == nil {
 				limits = append(limits, fmt.Sprintf("data_connector %q does not match any of the %d listed names; names are exact", in.DataConnector, len(dcs.Connectors)))
-			} else if c, _, err := s.Client.DataConnectors.Get(ctx, in.NetworkID, in.DataConnector, forward.DataConnectorReadOptions{Status: true, TestResult: true}); err != nil {
+			} else if c, _, err := s.API().DataConnectors.Get(ctx, in.NetworkID, in.DataConnector, domain.DataConnectorReadOptions{Status: true, TestResult: true}); err != nil {
 				limits = append(limits, fmt.Sprintf("data_connector %q could not be read: %v", in.DataConnector, err))
 			} else if c == nil {
 				limits = append(limits, fmt.Sprintf("data_connector %q was listed but is gone now", in.DataConnector))
@@ -505,7 +518,7 @@ func lenAny(v any) int {
 // endpointProfiles adds the definitions of the profiles this network's endpoints use (org-wide objects: the other profiles are counted,
 // not listed). An SNMP profile lists the OIDs it collects, a CLI profile its commands, an HTTP profile its requests; HTTP header values
 // are never shown. It returns limits; a failed read is a limit, not an empty list.
-func endpointProfiles(ctx context.Context, s *fwd.Session, eps []forward.Endpoint, detail map[string]any) []string {
+func endpointProfiles(ctx context.Context, s session.Session, eps []domain.Endpoint, detail map[string]any) []string {
 	used := map[string]bool{}
 	for _, e := range eps {
 		if e.ProfileID != "" {
@@ -516,7 +529,7 @@ func endpointProfiles(ctx context.Context, s *fwd.Session, eps []forward.Endpoin
 		// no endpoint uses a profile yet, but a new CLI profile still needs to know what the organization lets it run
 		return approvedCLIList(ctx, s, detail, []string{"no endpoint in this network uses a profile yet; the organization's approved CLI command list is shown for a CLI profile you are about to create (edit-platform area endpoint_profiles)"})
 	}
-	profiles, _, err := s.Client.Endpoints.ListProfiles(ctx, "")
+	profiles, _, err := s.API().Endpoints.ListProfiles(ctx, "")
 	if err != nil {
 		return []string{"the endpoint profiles could not be read, so what the endpoints collect is not shown: " + err.Error()}
 	}
@@ -546,7 +559,7 @@ func endpointProfiles(ctx context.Context, s *fwd.Session, eps []forward.Endpoin
 					cmds = append(cmds, c)
 				}
 			}
-			if a, _, aerr := s.Client.Endpoints.AssessCLICommands(ctx, cmds); aerr != nil {
+			if a, _, aerr := s.API().Endpoints.AssessCLICommands(ctx, cmds); aerr != nil {
 				row["collects"] = "unknown"
 				assessErrs = append(assessErrs, p.Name+": "+aerr.Error())
 			} else {
@@ -570,7 +583,7 @@ func endpointProfiles(ctx context.Context, s *fwd.Session, eps []forward.Endpoin
 	detail["endpoint_profiles"] = rows
 	limits := []string{fmt.Sprintf("%d endpoint profile(s) exist in the organization; %d used by this network's endpoints are shown. Profiles are organization-wide, and each type's standard set (oid_sets, command_sets) is Forward's own list, not repeated here. Only what a profile asks for is shown: what a device returned is in the model (NQE network.endpoints)", len(profiles), len(rows))}
 	if cli {
-		if ap, _, aerr := s.Client.Endpoints.ApprovedCLICommands(ctx); aerr != nil {
+		if ap, _, aerr := s.API().Endpoints.ApprovedCLICommands(ctx); aerr != nil {
 			limits = append(limits, "CLI profile commands run only if the organization approved them; the approved list could not be read: "+aerr.Error())
 		} else if ap != nil {
 			detail["approved_cli_commands"] = approvedCLIRow(ap)
@@ -654,7 +667,7 @@ const maxMemberAccountRows = 25
 
 // memberAccounts summarises the member accounts a cloud setup discovered (AWS assume-role): how many are on, how many are on and carry an error, and each account's
 // id, name, enabled flag and Forward's last error (capped). Nil when the setup has none. The role ARN and external id are left out on purpose.
-func memberAccounts(infos []forward.AWSAssumeRoleInfo) map[string]any {
+func memberAccounts(infos []domain.AWSAssumeRoleInfo) map[string]any {
 	if len(infos) == 0 {
 		return nil
 	}
@@ -668,7 +681,7 @@ func memberAccounts(infos []forward.AWSAssumeRoleInfo) map[string]any {
 		}
 	}
 	// the accounts worth a look come first, so the row cap never hides them: enabled with an error, then disabled, then the rest
-	rank := func(x forward.AWSAssumeRoleInfo) int {
+	rank := func(x domain.AWSAssumeRoleInfo) int {
 		switch {
 		case x.Enabled && x.ErrorMsg != "":
 			return 0
@@ -677,7 +690,7 @@ func memberAccounts(infos []forward.AWSAssumeRoleInfo) map[string]any {
 		}
 		return 2
 	}
-	sorted := append([]forward.AWSAssumeRoleInfo(nil), infos...)
+	sorted := append([]domain.AWSAssumeRoleInfo(nil), infos...)
 	sort.SliceStable(sorted, func(i, j int) bool { return rank(sorted[i]) < rank(sorted[j]) })
 	shown, total := result.CapRow(sorted, maxMemberAccountRows)
 	rows := make([]map[string]any, 0, len(shown))
@@ -696,7 +709,7 @@ func memberAccounts(infos []forward.AWSAssumeRoleInfo) map[string]any {
 
 // c2sAccounts is a C2S Access Portal setup's account list as the answer shows it: how many accounts it holds and (capped) their ids and roles. An empty list means Forward
 // is rejected by Forward's collection step (source reading), so it says collection fails.
-func c2sAccounts(accounts []forward.AWSC2SAccountInfo) map[string]any {
+func c2sAccounts(accounts []domain.AWSC2SAccountInfo) map[string]any {
 	if len(accounts) == 0 {
 		return map[string]any{"count": 0, "note": "empty: Forward's collection step rejects an empty list for a CAP setup (read in its source, not run live), so AWS collection for this setup is expected to fail with an incomplete snapshot; the setup test and account discovery treat empty as no filter and request credentials for every portal account"}
 	}
@@ -709,7 +722,7 @@ func c2sAccounts(accounts []forward.AWSC2SAccountInfo) map[string]any {
 }
 
 // nqeNameOf is the NQE name of the data file with the given name, for the recipe that reads all its rows.
-func nqeNameOf(files []forward.DataFile, name string) string {
+func nqeNameOf(files []domain.DataFile, name string) string {
 	for _, f := range files {
 		if f.Name == name {
 			return f.NQEName
@@ -720,7 +733,7 @@ func nqeNameOf(files []forward.DataFile, name string) string {
 
 // capCertificateFindings shows the CAP setup's CA expiry on its row and says what an expired or soon-expiring CA does: the portal rejects every account at once, which is how a whole AWS collection drops. The
 // client certificate's expiry cannot be read (a .p12 is encrypted under a password Forward never returns), and that is said rather than implied healthy.
-func capCertificateFindings(name string, cred *forward.AWSCapCredential, row map[string]any, now time.Time) []string {
+func capCertificateFindings(name string, cred *domain.AWSCapCredential, row map[string]any, now time.Time) []string {
 	var out []string
 	row["cap_ca_count"] = cred.CertificateAuthorityCount
 	switch {
@@ -741,7 +754,7 @@ func capCertificateFindings(name string, cred *forward.AWSCapCredential, row map
 }
 
 // setupTestOutcome says in words what a device's last saved connectivity test shows, and when it ended.
-func setupTestOutcome(tr *forward.DeviceTestResult) (string, string) {
+func setupTestOutcome(tr *domain.DeviceTestResult) (string, string) {
 	switch {
 	case tr == nil:
 		return "never tested", ""
@@ -759,7 +772,7 @@ func setupTestOutcome(tr *forward.DeviceTestResult) (string, string) {
 
 // setupTestDetails adds what a device's last saved test carries beyond its outcome: when it started, the addresses reached, the commands the account may not run, the credential the test found working and, for a
 // controller, the devices its query phase reported. Forward does not return the guest list its SETUP phase used, which is what HOST_NOT_REPORTING_ANY_GUEST is raised from.
-func setupTestDetails(d map[string]any, tr *forward.DeviceTestResult) {
+func setupTestDetails(d map[string]any, tr *domain.DeviceTestResult) {
 	if tr.StartTime != "" {
 		d["started_at"] = tr.StartTime
 	}
@@ -797,7 +810,7 @@ func setupTestDetails(d map[string]any, tr *forward.DeviceTestResult) {
 }
 
 // classicWithError counts the classic devices whose stored connectivity test has the error (0 when the read fails: the comparison is then simply not made).
-func classicWithError(ctx context.Context, s *fwd.Session, networkID, errName string) int {
+func classicWithError(ctx context.Context, s session.Session, networkID, errName string) int {
 	sts, err := s.DeviceTestStatuses(ctx, networkID)
 	if err != nil {
 		return 0
@@ -812,14 +825,14 @@ func classicWithError(ctx context.Context, s *fwd.Session, networkID, errName st
 }
 
 // approvedCLIRow is the organization's approved CLI command list: how many, whether the organization uploaded its own signed list, and the commands (capped; Forward's patterns are not matched here).
-func approvedCLIRow(ap *forward.ApprovedCLICommands) map[string]any {
+func approvedCLIRow(ap *domain.ApprovedCLICommands) map[string]any {
 	cmds, total := result.CapRow(ap.Commands, 200)
 	return map[string]any{"count": total, "custom_list_uploaded": ap.SignedAt != "" || ap.UploadedAt != "", "uploaded_at": nilIfEmpty(ap.UploadedAt), "commands": cmds, "commands_shown": len(cmds)}
 }
 
 // approvedCLIList adds the approved list to the detail for a network whose endpoints use no profile.
-func approvedCLIList(ctx context.Context, s *fwd.Session, detail map[string]any, limits []string) []string {
-	ap, _, err := s.Client.Endpoints.ApprovedCLICommands(ctx)
+func approvedCLIList(ctx context.Context, s session.Session, detail map[string]any, limits []string) []string {
+	ap, _, err := s.API().Endpoints.ApprovedCLICommands(ctx)
 	if err != nil {
 		return append(limits, "the organization's approved CLI command list could not be read: "+err.Error())
 	}
@@ -830,7 +843,7 @@ func approvedCLIList(ctx context.Context, s *fwd.Session, detail map[string]any,
 }
 
 // fullDeviceRecord adds to a device row the ids and options a migrate or an audit needs: the login ids by kind (never a value), the jump server, the SNMP setting, the note and the collection options of the record.
-func fullDeviceRecord(row map[string]any, d forward.ClassicDevice) {
+func fullDeviceRecord(row map[string]any, d domain.ClassicDevice) {
 	row["cli_credential_id"] = nilIfEmpty(string(d.CLICredentialID))
 	row["cli_credential2_id"] = nilIfEmpty(string(d.CLICredential2ID))
 	row["cli_credential3_id"] = nilIfEmpty(string(d.CLICredential3ID))

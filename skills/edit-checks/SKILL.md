@@ -8,6 +8,7 @@ metadata:
   summary: "create, deactivate or ticket checks"
   maturity: "3"
   class: write
+  placement: "model_ok"
   effect: "snapshot"
   secrets: "false"
   reversible: "false"

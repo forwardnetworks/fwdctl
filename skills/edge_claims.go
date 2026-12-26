@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // Claimant is a synthetic node connection that claims an uplink: the node's uplinkPort or gatewayPort is the port, or (a subinterface) the uplink is its parent port and the VLAN agrees.
@@ -46,14 +46,14 @@ type ClaimIndex struct {
 
 type claimKind struct {
 	name string
-	kind forward.SyntheticNodeKind
+	kind domain.SyntheticNodeKind
 }
 
 // loadClaims reads the internet node, intranet nodes, L3 VPNs, L2 VPNs and adjacent networks with their stored connections and the connections their NQE queries generated.
 // A kind this Forward does not serve is recorded in Unread, never an error.
-func loadClaims(ctx context.Context, s *fwd.Session, networkID string) (*ClaimIndex, error) {
+func loadClaims(ctx context.Context, s session.Session, networkID string) (*ClaimIndex, error) {
 	ci := &ClaimIndex{}
-	add := func(kind string, n forward.SyntheticNode) {
+	add := func(kind string, n domain.SyntheticNode) {
 		ci.Nodes++
 		for _, c := range n.Connections {
 			ci.Conns = append(ci.Conns, newClaimant(kind, n.Name, "manual", c))
@@ -72,7 +72,7 @@ func loadClaims(ctx context.Context, s *fwd.Session, networkID string) (*ClaimIn
 			add("internet", *n)
 		}
 	}
-	for _, k := range []claimKind{{"intranet", forward.SyntheticIntranet}, {"l3vpn", forward.SyntheticL3VPN}, {"l2vpn", forward.SyntheticL2VPN}, {"adjacent-network", forward.SyntheticAdjacentNetwork}} {
+	for _, k := range []claimKind{{"intranet", domain.SyntheticIntranet}, {"l3vpn", domain.SyntheticL3VPN}, {"l2vpn", domain.SyntheticL2VPN}, {"adjacent-network", domain.SyntheticAdjacentNetwork}} {
 		nodes, err := s.SyntheticNodes(ctx, networkID, k.kind)
 		if err != nil {
 			ci.Unread = append(ci.Unread, k.name+": "+err.Error())
@@ -86,7 +86,7 @@ func loadClaims(ctx context.Context, s *fwd.Session, networkID string) (*ClaimIn
 	return ci, nil
 }
 
-func newClaimant(kind, node, source string, c forward.SyntheticNodeConn) Claimant {
+func newClaimant(kind, node, source string, c domain.SyntheticNodeConn) Claimant {
 	x := Claimant{Kind: kind, Node: node, Source: source, VRF: c.VRF, VLAN: c.Vlan,
 		up: portRef{c.UplinkPort.Device, c.UplinkPort.Port}, Uplink: c.UplinkPort.Device + " " + c.UplinkPort.Port}
 	if c.GatewayPort != nil && (c.GatewayPort.Device != "" || c.GatewayPort.Port != "") {

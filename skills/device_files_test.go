@@ -1,6 +1,7 @@
 package skills_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -240,5 +241,40 @@ func TestRedactLeavesOnOffSettingsAloneAndKeepsTheSemicolon(t *testing.T) {
 	want := "auth-algo-md5 no;\nenc-algo-3des no;\npassword <redacted>;\nauth-algo-sha256 yes;\nmd5 <redacted>\n"
 	if string(got) != want || n != 2 {
 		t.Fatalf("got %q (%d lines changed), want %q (2)", got, n, want)
+	}
+}
+
+// Field gap G33: an SNMPv3 group line holds no secret, and whether it names an access list is the security finding (SNMPv3 with no source
+// restriction). Redaction must leave group lines whole, and still hide the passwords on user lines and the community string.
+func TestDeviceFilesKeepsSNMPv3GroupLinesWholeAndStillHidesUserSecrets(t *testing.T) {
+	file := []byte(strings.Join([]string{
+		"snmp-server group NETOPS v3 priv context VRF1 access SNMP-ACL",
+		"snmp-server group MONITOR v3 priv read RO-VIEW",
+		"snmp-server group LEGACY v3 auth access 99",
+		"snmp-server user alice NETOPS v3 auth sha AuthPa55 priv aes 128 PrivPa55 access 99",
+		"snmp-server community C0mmun1ty RO 10",
+	}, "\n") + "\n")
+	r, _ := devFiles(t, map[string]fwdtest.Handler{filePath: fwdtest.Const(200, file)},
+		`{"network_id":"n1","device":"r1","mode":"read","file":"config.txt"}`)
+	d := fmt.Sprint(r.Evidence[0].Detail)
+	for _, keep := range []string{"group NETOPS v3 priv context VRF1 access SNMP-ACL", "group MONITOR v3 priv read RO-VIEW", "group LEGACY v3 auth access 99", "priv aes 128 <redacted> access 99"} {
+		if !strings.Contains(d, keep) {
+			t.Errorf("non-secret text hidden: want %q in %s", keep, d)
+		}
+	}
+	for _, secret := range []string{"AuthPa55", "PrivPa55", "C0mmun1ty"} {
+		if strings.Contains(d, secret) {
+			t.Errorf("%q leaked: %s", secret, d)
+		}
+	}
+}
+
+// Field gap G34: a hit has the same "text" key whether the search names a file or not, so one reader works for both.
+func TestDeviceFilesSearchHitsHaveTextWithOrWithoutAFile(t *testing.T) {
+	r, _ := devFiles(t, map[string]fwdtest.Handler{filePath: fwdtest.Const(200, cfg(20))},
+		`{"network_id":"n1","device":"r1","mode":"search","file":"config.txt","pattern":"ntp server","context":1}`)
+	b, _ := json.Marshal(r.Evidence[0].Detail)
+	if r.Status != result.OK || !strings.Contains(string(b), `"text":"ntp server 10.0.0.1"`) || !strings.Contains(string(b), `"context":[`) {
+		t.Fatalf("a hit in one file carries text and keeps context: %s", b)
 	}
 }

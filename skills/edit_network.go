@@ -9,10 +9,12 @@ import (
 	"sort"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
+	"github.com/forwardnetworks/forward-go-sdk/ports"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/model"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const editNetworkName = "edit-network"
@@ -41,6 +43,8 @@ type networkPlan struct {
 	verify         func(ctx context.Context) (bool, any, error) // reads back; ok says the change is visible
 	// noop, when set, says the thing is already as asked: the run reports it and sends nothing, in a dry run or an apply alike (an idempotent create).
 	noop string
+	// unconfirmable, when set, says why no read-back can confirm this change (what was there before could not be read): an accepted apply is then unknown, not ok.
+	unconfirmable string
 	// learn, when set, receives what the read-back returned once the change is proven, and may add to the change (the id of a thing just created, an undo that names it).
 	learn func(got any, ch *result.Change)
 }
@@ -48,7 +52,7 @@ type networkPlan struct {
 // editNetwork manages the objects around a network: the network itself (create, rename, note, delete), its locations and device clusters, and its device tag definitions. The
 // type-specific body is one `definition` object, as edit-alias does, and every change is a dry run unless apply is true with a before, an after and the undo. Deleting a network, a
 // tag definition or anything else that cannot be put back needs confirm.
-func editNetwork(ctx context.Context, s *fwd.Session, raw json.RawMessage) (result.Result, error) {
+func editNetwork(ctx context.Context, s session.Session, raw json.RawMessage) (result.Result, error) {
 	var in editNetworkInput
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return result.Result{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
@@ -126,6 +130,20 @@ func finishPlan(ctx context.Context, name string, cx result.Context, plan *netwo
 		return result.Result{}, fmt.Errorf("the change failed, nothing is known to have changed: %w", err)
 	}
 	ch.Applied = true
+	if plan.unconfirmable != "" {
+		extra := map[string]any{}
+		if plan.verify != nil {
+			if _, got, verr := plan.verify(ctx); verr == nil {
+				extra["read_back"] = got
+			} else {
+				extra["read_back"] = "could not be read: " + verr.Error()
+			}
+		}
+		return result.Build(name, result.Unknown, fmt.Sprintf("Forward accepted the change (%s), but it cannot be confirmed: %s", plan.target, plan.unconfirmable), result.NoBasis, cx,
+			result.Options{Mode: result.ModeApplied, Changes: []result.Change{ch}, Evidence: ev(extra),
+				Limits:      append(append([]string{}, plan.limits...), "the request was sent and Forward accepted it; read the current state before running it again"),
+				NextActions: next})
+	}
 	if plan.verify != nil {
 		ok, got, verr := plan.verify(ctx)
 		if verr != nil {
@@ -161,15 +179,15 @@ func decodeDefinition(raw json.RawMessage, into any, fields string) error {
 	return nil
 }
 
-func planNetwork(ctx context.Context, s *fwd.Session, in editNetworkInput) (*networkPlan, error) {
+func planNetwork(ctx context.Context, s session.Session, in editNetworkInput) (*networkPlan, error) {
 	switch in.Action {
 	case "create":
 		if in.NetworkID != "" || strings.TrimSpace(in.Name) == "" || len(in.Definition) > 0 {
 			return nil, fmt.Errorf("%w: create takes name only (no network_id, no definition)", ErrInvalidInput)
 		}
 		name := strings.TrimSpace(in.Name)
-		var created *forward.Network
-		list, _, err := s.Client.Networks.List(ctx)
+		var created *domain.Network
+		list, _, err := s.API().Networks.List(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -181,7 +199,7 @@ func planNetwork(ctx context.Context, s *fwd.Session, in editNetworkInput) (*net
 		return &networkPlan{target: "create network " + name, action: "create_network", before: nil, after: map[string]any{"name": name}, reversible: true, undo: "delete the new network (edit-network object network action delete, confirm its id)",
 			do: func(ctx context.Context) error {
 				var err error
-				created, _, err = s.Client.Networks.Create(ctx, name)
+				created, _, err = s.API().Networks.Create(ctx, name)
 				return err
 			},
 			verify: func(ctx context.Context) (bool, any, error) {
@@ -203,11 +221,11 @@ func planNetwork(ctx context.Context, s *fwd.Session, in editNetworkInput) (*net
 	if in.NetworkID == "" {
 		return nil, fmt.Errorf("%w: network_id is required", ErrInvalidInput)
 	}
-	list, _, err := s.Client.Networks.List(ctx)
+	list, _, err := s.API().Networks.List(ctx)
 	if err != nil {
 		return nil, err
 	}
-	var cur *forward.Network
+	var cur *domain.Network
 	for i := range list {
 		if string(list[i].ID) == in.NetworkID {
 			cur = &list[i]
@@ -221,17 +239,23 @@ func planNetwork(ctx context.Context, s *fwd.Session, in editNetworkInput) (*net
 		if len(in.Definition) > 0 || in.Name != "" {
 			return nil, fmt.Errorf("%w: delete takes network_id and confirm only", ErrInvalidInput)
 		}
-		snaps := 0
+		limits := []string{"deleting a network removes everything in it; a network that is a workspace's parent may be refused by Forward"}
+		var holding string
 		if sl, serr := s.Snapshots(ctx, in.NetworkID); serr == nil {
-			snaps = len(sl)
+			before["snapshots"] = len(sl)
+			holding = fmt.Sprintf("with its %d snapshot(s)", len(sl))
+		} else {
+			// no number: an unread list is not an empty one, and this delete cannot be undone
+			before["snapshots"] = "unknown: they could not be listed: " + serr.Error()
+			holding = "with its snapshots (how many is unknown: they could not be listed: " + serr.Error() + ")"
+			limits = append(limits, "how many snapshots the network holds is unknown: they could not be listed ("+serr.Error()+"); they are deleted with it however many there are")
 		}
-		before["snapshots"] = snaps
-		return &networkPlan{target: fmt.Sprintf("delete network %q (%s) with its %d snapshot(s)", cur.Name, cur.ID, snaps), action: "delete_network", before: before, after: nil, reversible: false, confirm: in.NetworkID,
+		return &networkPlan{target: fmt.Sprintf("delete network %q (%s) %s", cur.Name, cur.ID, holding), action: "delete_network", before: before, after: nil, reversible: false, confirm: in.NetworkID,
 			undo:   "none: the network, its snapshots, checks and settings are gone (a backup restore may bring snapshots back)",
-			limits: []string{"deleting a network removes everything in it; a network that is a workspace's parent may be refused by Forward"},
+			limits: limits,
 			do:     func(ctx context.Context) error { return s.DeleteNetwork(ctx, in.NetworkID) },
 			verify: func(ctx context.Context) (bool, any, error) {
-				l, _, e := s.Client.Networks.List(ctx)
+				l, _, e := s.API().Networks.List(ctx)
 				for _, n := range l {
 					if string(n.ID) == in.NetworkID {
 						return false, map[string]any{"still_listed": true}, e
@@ -263,11 +287,11 @@ func planNetwork(ctx context.Context, s *fwd.Session, in editNetworkInput) (*net
 	}
 	return &networkPlan{target: fmt.Sprintf("update network %q (%s)", cur.Name, cur.ID), action: "update_network", before: before, after: after, reversible: true, undo: "update it again with the before values",
 		do: func(ctx context.Context) error {
-			_, _, err := s.Client.Networks.Update(ctx, in.NetworkID, forward.NetworkUpdate{Name: def.Name, Note: def.Note, RetentionDays: def.RetentionDays})
+			_, _, err := s.API().Networks.Update(ctx, in.NetworkID, domain.NetworkUpdate{Name: def.Name, Note: def.Note, RetentionDays: def.RetentionDays})
 			return err
 		},
 		verify: func(ctx context.Context) (bool, any, error) {
-			l, _, e := s.Client.Networks.List(ctx)
+			l, _, e := s.API().Networks.List(ctx)
 			for _, n := range l {
 				if string(n.ID) == in.NetworkID {
 					ok := (def.Name == nil || n.Name == *def.Name) && (def.Note == nil || n.Note == *def.Note)
@@ -278,24 +302,24 @@ func planNetwork(ctx context.Context, s *fwd.Session, in editNetworkInput) (*net
 		}}, nil
 }
 
-func idOf(n *forward.Network) string {
+func idOf(n *domain.Network) string {
 	if n == nil {
 		return ""
 	}
 	return string(n.ID)
 }
 
-func planLocation(ctx context.Context, s *fwd.Session, in editNetworkInput) (*networkPlan, error) {
+func planLocation(ctx context.Context, s session.Session, in editNetworkInput) (*networkPlan, error) {
 	if in.NetworkID == "" {
 		return nil, fmt.Errorf("%w: network_id is required", ErrInvalidInput)
 	}
-	locs, _, err := s.Client.Locations.List(ctx, in.NetworkID)
+	locs, _, err := s.API().Locations.List(ctx, in.NetworkID)
 	if err != nil {
 		return nil, err
 	}
 	switch in.Action {
 	case "create":
-		var def forward.LocationCreateRequest
+		var def domain.LocationCreateRequest
 		if err := decodeDefinition(in.Definition, &def, "name, lat, lng, city, adminDivision, country, id"); err != nil {
 			return nil, err
 		}
@@ -314,11 +338,11 @@ func planLocation(ctx context.Context, s *fwd.Session, in editNetworkInput) (*ne
 			undo:   "delete the location (action delete)",
 			limits: []string{"a location is placed by lat and lng; devices join it with action assign (device name to location id) or by a device glob in the UI"},
 			do: func(ctx context.Context) error {
-				_, _, err := s.Client.Locations.Create(ctx, in.NetworkID, def)
+				_, _, err := s.API().Locations.Create(ctx, in.NetworkID, def)
 				return err
 			},
 			verify: func(ctx context.Context) (bool, any, error) {
-				l, _, e := s.Client.Locations.List(ctx, in.NetworkID)
+				l, _, e := s.API().Locations.List(ctx, in.NetworkID)
 				for _, x := range l {
 					if strings.EqualFold(x.Name, def.Name) {
 						return true, nil, e
@@ -363,7 +387,7 @@ func planLocation(ctx context.Context, s *fwd.Session, in editNetworkInput) (*ne
 				reg[strings.ToLower(d.Name)] = true
 			}
 		}
-		if setups, _, serr := s.Client.ControllerManagedSetups.List(ctx, in.NetworkID); serr != nil {
+		if setups, _, serr := s.API().ControllerManagedSetups.List(ctx, in.NetworkID); serr != nil {
 			readAll = false
 			assignLimits = append(assignLimits, "the controller setups could not be read ("+serr.Error()+"), so a controller-managed device was not checked")
 		} else {
@@ -394,9 +418,9 @@ func planLocation(ctx context.Context, s *fwd.Session, in editNetworkInput) (*ne
 			undo:   "assign the devices to their earlier locations: the earlier ones are not read here, so note them first",
 			limits: assignLimits,
 			do: func(ctx context.Context) error {
-				_, err := s.Client.Locations.Assign(ctx, in.NetworkID, mapping)
-				var er *forward.ErrorResponse
-				if errors.Is(err, forward.ErrUnrecognizedDevices) && errors.As(err, &er) {
+				_, err := s.API().Locations.Assign(ctx, in.NetworkID, mapping)
+				var er *ports.ErrorResponse
+				if errors.Is(err, domain.ErrUnrecognizedDevices) && errors.As(err, &er) {
 					names := strings.Join(er.UnrecognizedDevices, ", ")
 					if names == "" {
 						names = "(Forward did not name them)"
@@ -406,7 +430,7 @@ func planLocation(ctx context.Context, s *fwd.Session, in editNetworkInput) (*ne
 				return err
 			}}, nil
 	case "update", "delete":
-		var cur *forward.Location
+		var cur *domain.Location
 		for i := range locs {
 			if string(locs[i].ID) == in.Name || strings.EqualFold(locs[i].Name, in.Name) {
 				cur = &locs[i]
@@ -416,9 +440,9 @@ func planLocation(ctx context.Context, s *fwd.Session, in editNetworkInput) (*ne
 			return nil, nil
 		}
 		id := string(cur.ID)
-		before, _ := fwd.Generic(cur)
+		before, _ := model.Generic(cur)
 		gone := func(ctx context.Context) (bool, any, error) {
-			l, _, e := s.Client.Locations.List(ctx, in.NetworkID)
+			l, _, e := s.API().Locations.List(ctx, in.NetworkID)
 			for _, x := range l {
 				if string(x.ID) == id {
 					return false, x, e
@@ -431,7 +455,7 @@ func planLocation(ctx context.Context, s *fwd.Session, in editNetworkInput) (*ne
 				undo:   "none: create the location again from the before values; devices assigned to it must be assigned again",
 				limits: []string{"confirm is the location id"},
 				do: func(ctx context.Context) error {
-					_, err := s.Client.Locations.Delete(ctx, in.NetworkID, id)
+					_, err := s.API().Locations.Delete(ctx, in.NetworkID, id)
 					return err
 				},
 				verify: gone}, nil
@@ -451,15 +475,15 @@ func planLocation(ctx context.Context, s *fwd.Session, in editNetworkInput) (*ne
 		if def.Name == nil && def.Lat == nil && def.Lng == nil && def.City == nil && def.AdminDivision == nil && def.Country == nil && def.DeviceGlobs == nil {
 			return nil, fmt.Errorf("%w: update must change at least one field", ErrInvalidInput)
 		}
-		patch := forward.LocationPatch{Name: def.Name, Lat: def.Lat, Lng: def.Lng, City: def.City, AdminDivision: def.AdminDivision, Country: def.Country, DeviceGlobs: def.DeviceGlobs}
+		patch := domain.LocationPatch{Name: def.Name, Lat: def.Lat, Lng: def.Lng, City: def.City, AdminDivision: def.AdminDivision, Country: def.Country, DeviceGlobs: def.DeviceGlobs}
 		return &networkPlan{target: fmt.Sprintf("update location %q on network %s", cur.Name, in.NetworkID), action: "update_location", before: before, after: def, reversible: true,
 			undo: "update again with the before values",
 			do: func(ctx context.Context) error {
-				_, _, err := s.Client.Locations.Patch(ctx, in.NetworkID, id, patch)
+				_, _, err := s.API().Locations.Patch(ctx, in.NetworkID, id, patch)
 				return err
 			},
 			verify: func(ctx context.Context) (bool, any, error) {
-				got, _, e := s.Client.Locations.Get(ctx, in.NetworkID, id)
+				got, _, e := s.API().Locations.Get(ctx, in.NetworkID, id)
 				if e != nil || got == nil {
 					return false, nil, e
 				}
@@ -469,7 +493,7 @@ func planLocation(ctx context.Context, s *fwd.Session, in editNetworkInput) (*ne
 	return nil, fmt.Errorf("%w: object location takes action create, update, delete or assign", ErrInvalidInput)
 }
 
-func planCluster(ctx context.Context, s *fwd.Session, in editNetworkInput) (*networkPlan, error) {
+func planCluster(ctx context.Context, s session.Session, in editNetworkInput) (*networkPlan, error) {
 	if in.NetworkID == "" {
 		return nil, fmt.Errorf("%w: network_id is required", ErrInvalidInput)
 	}
@@ -484,7 +508,7 @@ func planCluster(ctx context.Context, s *fwd.Session, in editNetworkInput) (*net
 	if def.LocationID == "" {
 		return nil, fmt.Errorf("%w: a cluster belongs to a location: give location_id", ErrInvalidInput)
 	}
-	clusters, _, err := s.Client.Locations.ListClusters(ctx, in.NetworkID, def.LocationID)
+	clusters, _, err := s.API().Locations.ListClusters(ctx, in.NetworkID, def.LocationID)
 	if err != nil {
 		return nil, err
 	}
@@ -501,11 +525,11 @@ func planCluster(ctx context.Context, s *fwd.Session, in editNetworkInput) (*net
 		return &networkPlan{target: fmt.Sprintf("create device cluster %q (%d devices) at location %s", def.Name, len(def.Devices), def.LocationID), action: "create_cluster", before: nil,
 			after: map[string]any{"name": def.Name, "devices": def.Devices}, reversible: true, undo: "delete it (action delete, name it, confirm its name); or rename or empty it with action update",
 			do: func(ctx context.Context) error {
-				_, err := s.Client.Locations.CreateCluster(ctx, in.NetworkID, def.LocationID, forward.DeviceCluster{Name: def.Name, Devices: def.Devices})
+				_, err := s.API().Locations.CreateCluster(ctx, in.NetworkID, def.LocationID, domain.DeviceCluster{Name: def.Name, Devices: def.Devices})
 				return err
 			},
 			verify: func(ctx context.Context) (bool, any, error) {
-				cs, _, e := s.Client.Locations.ListClusters(ctx, in.NetworkID, def.LocationID)
+				cs, _, e := s.API().Locations.ListClusters(ctx, in.NetworkID, def.LocationID)
 				for _, c := range cs {
 					if c.Name == def.Name {
 						return true, nil, e
@@ -517,7 +541,7 @@ func planCluster(ctx context.Context, s *fwd.Session, in editNetworkInput) (*net
 		if in.Name == "" {
 			return nil, fmt.Errorf("%w: update needs name (the cluster to change); definition.name is its new name", ErrInvalidInput)
 		}
-		var cur *forward.DeviceCluster
+		var cur *domain.DeviceCluster
 		for i := range clusters {
 			if clusters[i].Name == in.Name {
 				cur = &clusters[i]
@@ -526,7 +550,7 @@ func planCluster(ctx context.Context, s *fwd.Session, in editNetworkInput) (*net
 		if cur == nil {
 			return nil, nil
 		}
-		patch := forward.DeviceClusterPatch{Devices: def.Devices}
+		patch := domain.DeviceClusterPatch{Devices: def.Devices}
 		after := map[string]any{"name": cur.Name, "devices": cur.Devices}
 		if def.Name != "" {
 			patch.Name = &def.Name
@@ -541,11 +565,11 @@ func planCluster(ctx context.Context, s *fwd.Session, in editNetworkInput) (*net
 		return &networkPlan{target: fmt.Sprintf("update device cluster %q at location %s", in.Name, def.LocationID), action: "update_cluster", before: map[string]any{"name": cur.Name, "devices": cur.Devices}, after: after,
 			reversible: true, undo: "update it again with the before values",
 			do: func(ctx context.Context) error {
-				_, err := s.Client.Locations.PatchCluster(ctx, in.NetworkID, def.LocationID, in.Name, patch)
+				_, err := s.API().Locations.PatchCluster(ctx, in.NetworkID, def.LocationID, in.Name, patch)
 				return err
 			}}, nil
 	case "delete":
-		var cur *forward.DeviceCluster
+		var cur *domain.DeviceCluster
 		for i := range clusters {
 			if clusters[i].Name == in.Name {
 				cur = &clusters[i]
@@ -554,15 +578,15 @@ func planCluster(ctx context.Context, s *fwd.Session, in editNetworkInput) (*net
 		if cur == nil {
 			return nil, nil
 		}
-		before, _ := fwd.Generic(cur)
+		before, _ := model.Generic(cur)
 		return &networkPlan{target: fmt.Sprintf("delete device cluster %q at location %s", in.Name, def.LocationID), action: "delete_cluster", before: before, reversible: false, confirm: in.Name,
 			undo: "none: create the cluster again with its devices (the devices themselves are not removed)",
 			do: func(ctx context.Context) error {
-				_, err := s.Client.Locations.DeleteCluster(ctx, in.NetworkID, def.LocationID, in.Name)
+				_, err := s.API().Locations.DeleteCluster(ctx, in.NetworkID, def.LocationID, in.Name)
 				return err
 			},
 			verify: func(ctx context.Context) (bool, any, error) {
-				cs, _, e := s.Client.Locations.ListClusters(ctx, in.NetworkID, def.LocationID)
+				cs, _, e := s.API().Locations.ListClusters(ctx, in.NetworkID, def.LocationID)
 				for _, c := range cs {
 					if c.Name == in.Name {
 						return false, c, e
@@ -574,15 +598,15 @@ func planCluster(ctx context.Context, s *fwd.Session, in editNetworkInput) (*net
 	return nil, fmt.Errorf("%w: object cluster takes action create, update or delete", ErrInvalidInput)
 }
 
-func planTag(ctx context.Context, s *fwd.Session, in editNetworkInput) (*networkPlan, error) {
+func planTag(ctx context.Context, s session.Session, in editNetworkInput) (*networkPlan, error) {
 	if in.NetworkID == "" || strings.TrimSpace(in.Name) == "" {
 		return nil, fmt.Errorf("%w: a tag definition needs network_id and name (the tag)", ErrInvalidInput)
 	}
-	tags, _, err := s.Client.DeviceTags.List(ctx, in.NetworkID, "")
+	tags, _, err := s.API().DeviceTags.List(ctx, in.NetworkID, "")
 	if err != nil {
 		return nil, err
 	}
-	var cur *forward.DeviceTag
+	var cur *domain.DeviceTag
 	for i := range tags {
 		if tags[i].Name == in.Name {
 			cur = &tags[i]
@@ -607,11 +631,11 @@ func planTag(ctx context.Context, s *fwd.Session, in editNetworkInput) (*network
 			undo:   "delete the tag (object tag, action delete, confirm = the name); a tag with no devices loses no assignments",
 			limits: []string{"uses Forward's add-batch for tag definitions, which ignores a definition that already exists; put the tag on devices with edit-device-tags"},
 			do: func(ctx context.Context) error {
-				_, err := s.Client.DeviceTags.AddBatch(ctx, in.NetworkID, []forward.DeviceTag{{Name: in.Name, Color: def.Color}})
+				_, err := s.API().DeviceTags.AddBatch(ctx, in.NetworkID, []domain.DeviceTag{{Name: in.Name, Color: def.Color}})
 				return err
 			},
 			verify: func(ctx context.Context) (bool, any, error) {
-				l, _, e := s.Client.DeviceTags.List(ctx, in.NetworkID, "")
+				l, _, e := s.API().DeviceTags.List(ctx, in.NetworkID, "")
 				for _, t := range l {
 					if t.Name == in.Name {
 						return true, nil, e
@@ -623,7 +647,7 @@ func planTag(ctx context.Context, s *fwd.Session, in editNetworkInput) (*network
 	if cur == nil {
 		return nil, nil
 	}
-	before, _ := fwd.Generic(cur)
+	before, _ := model.Generic(cur)
 	switch in.Action {
 	case "update":
 		var def struct {
@@ -640,7 +664,7 @@ func planTag(ctx context.Context, s *fwd.Session, in editNetworkInput) (*network
 			undo:   "update it again with the before name and color (a rename moves the assignments with it)",
 			limits: []string{"Forward treats a tag update as create-or-update; this checked the tag exists first"},
 			do: func(ctx context.Context) error {
-				_, _, err := s.Client.DeviceTags.UpdateTag(ctx, in.NetworkID, in.Name, forward.DeviceTagPatch{Name: def.Name, Color: def.Color})
+				_, _, err := s.API().DeviceTags.UpdateTag(ctx, in.NetworkID, in.Name, domain.DeviceTagPatch{Name: def.Name, Color: def.Color})
 				return err
 			}}, nil
 	case "delete":
@@ -651,11 +675,11 @@ func planTag(ctx context.Context, s *fwd.Session, in editNetworkInput) (*network
 			undo:   "none: re-creating the tag does not restore which devices had it (edit-device-tags takes a tag off named devices without deleting the definition)",
 			limits: []string{"a tag used by a check, a saved query or an access label may break them"},
 			do: func(ctx context.Context) error {
-				_, err := s.Client.DeviceTags.DeleteTag(ctx, in.NetworkID, in.Name)
+				_, err := s.API().DeviceTags.DeleteTag(ctx, in.NetworkID, in.Name)
 				return err
 			},
 			verify: func(ctx context.Context) (bool, any, error) {
-				l, _, e := s.Client.DeviceTags.List(ctx, in.NetworkID, "")
+				l, _, e := s.API().DeviceTags.List(ctx, in.NetworkID, "")
 				for _, t := range l {
 					if t.Name == in.Name {
 						return false, map[string]any{"still_listed": true}, e
@@ -669,7 +693,7 @@ func planTag(ctx context.Context, s *fwd.Session, in editNetworkInput) (*network
 
 // planCollector attaches a registered collector to a network (action assign, definition {"username": "<collector username>"}). The SDK has no detach, so the undo is
 // to attach the collector that was attached before; a network that had none cannot be put back that way, and the plan says so.
-func planCollector(ctx context.Context, s *fwd.Session, in editNetworkInput) (*networkPlan, error) {
+func planCollector(ctx context.Context, s session.Session, in editNetworkInput) (*networkPlan, error) {
 	if in.Action != "assign" {
 		return nil, fmt.Errorf("%w: object collector supports action assign (attach a collector to the network); this skill cannot detach one", ErrInvalidInput)
 	}
@@ -686,11 +710,11 @@ func planCollector(ctx context.Context, s *fwd.Session, in editNetworkInput) (*n
 	if def.Username == "" {
 		return nil, fmt.Errorf("%w: definition.username is required (the collector's username; inspect-platform area collectors lists them)", ErrInvalidInput)
 	}
-	cols, _, err := s.Client.Collectors.List(ctx)
+	cols, _, err := s.API().Collectors.List(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("reading the collectors failed, nothing was changed: %w", err)
 	}
-	var target *forward.Collector
+	var target *domain.Collector
 	var names []string
 	for i := range cols {
 		names = append(names, cols[i].Username)
@@ -702,7 +726,7 @@ func planCollector(ctx context.Context, s *fwd.Session, in editNetworkInput) (*n
 		sort.Strings(names)
 		return nil, fmt.Errorf("%w: no collector with username %q in this organization (known: %s)", ErrInvalidInput, def.Username, strings.Join(names, ", "))
 	}
-	cur, _, err := s.Client.Collectors.Attachment(ctx, in.NetworkID)
+	cur, _, err := s.API().Collectors.Attachment(ctx, in.NetworkID)
 	if err != nil {
 		return nil, fmt.Errorf("reading the network's collector failed, nothing was changed: %w", err)
 	}
@@ -726,11 +750,11 @@ func planCollector(ctx context.Context, s *fwd.Session, in editNetworkInput) (*n
 	}
 	return &networkPlan{target: fmt.Sprintf("attach collector %q to network %s", target.Username, in.NetworkID), action: "attach_collector", before: before, after: after, reversible: reversible, undo: undo, limits: limits,
 		do: func(ctx context.Context) error {
-			_, err := s.Client.Collectors.Attach(ctx, in.NetworkID, forward.CollectorAttachmentRequest{Username: target.Username})
+			_, err := s.API().Collectors.Attach(ctx, in.NetworkID, domain.CollectorAttachmentRequest{Username: target.Username})
 			return err
 		},
 		verify: func(ctx context.Context) (bool, any, error) {
-			got, _, e := s.Client.Collectors.Attachment(ctx, in.NetworkID)
+			got, _, e := s.API().Collectors.Attachment(ctx, in.NetworkID)
 			if e != nil {
 				return false, nil, e
 			}

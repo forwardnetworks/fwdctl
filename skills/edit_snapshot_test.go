@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/forwardnetworks/fwdctl/nqelint"
 	"net/http"
 	"os"
 	"strings"
@@ -287,8 +288,18 @@ func TestEditSnapshotExportSelectsDevicesByPlatformOrQuery(t *testing.T) {
 	if writes(srv) != 0 || r.Mode != result.ModeDryRun || !strings.Contains(jsonOf(r), `"selected_devices":2`) || !strings.Contains(jsonOf(r), "related devices") {
 		t.Fatalf("dry run: the count and the related-devices note: %s", jsonOf(r))
 	}
-	if !strings.Contains(asked, "FORTINET") {
-		t.Errorf("the vendor is sent upper-cased as a parameter: %s", asked)
+	var q struct{ Query string }
+	if err := json.Unmarshal([]byte(asked), &q); err != nil || nqelint.HasErrors(nqelint.Lint(q.Query)) {
+		t.Errorf("the selecting query must parse: %v %+v", err, nqelint.Lint(q.Query))
+	}
+	// NQE's toString writes an enumeration with its type ("Vendor.FORTINET"), so that is what the comparison needs
+	for sel, want := range map[string][]string{`{"vendor":"fortinet"}`: {`"Vendor.FORTINET"`}, `{"vendor":"Vendor.FORTINET","os":"fortios"}`: {`"Vendor.FORTINET"`, `"OS.FORTIOS"`}} {
+		mustRun(t, "edit-snapshot", routes, body(sel, "a.zip")+`}`)
+		for _, w := range want {
+			if !strings.Contains(asked, w) {
+				t.Errorf("select %s must send %s: %s", sel, w, asked)
+			}
+		}
 	}
 	if _, err := os.Stat(dir + "/a.zip"); err == nil {
 		t.Fatalf("a dry run writes no file")
@@ -583,5 +594,34 @@ func TestEditSnapshotMergeIntoLatestAcceptedWithNoSnapshotIdIsUnknownNotAFailure
 	r, _, err := runSkill(t, "edit-snapshot", routes, mergeBody(f, "NONE", "")+`,"apply":true}`)
 	if err != nil || r.Status != result.Unknown || !strings.Contains(r.Finding, "accepted the merge (202)") {
 		t.Errorf("%v %s %s", err, r.Status, r.Finding)
+	}
+}
+
+// A large upload can end with a gateway 504 while Forward keeps the file (a peer's 522 MB import, 5m34s). The dry run must warn
+// before the upload, not only after it, for both a plain import and a merge; a small file gets no such line.
+func TestEditSnapshotImportDryRunWarnsAboutALargeUpload(t *testing.T) {
+	dir := t.TempDir()
+	big, small := dir+"/big.zip", dir+"/small.zip"
+	if err := os.WriteFile(small, []byte("PK\x03\x04"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fh, err := os.Create(big)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fh.Truncate(150 << 20); err != nil { // sparse: no 150 MB is written
+		t.Fatal(err)
+	}
+	fh.Close()
+	routes := map[string]fwdtest.Handler{"GET /api/networks/n1/snapshots": fwdtest.Const(200, map[string]any{"snapshots": []any{}})}
+	for _, c := range []struct {
+		file, merge string
+		warn        bool
+	}{{big, "", true}, {big, `,"merge_into_latest":"NONE"`, true}, {small, "", false}} {
+		r, _ := mustRun(t, "edit-snapshot", routes, `{"network_id":"n1","action":"import","definition":{"files":["`+c.file+`"]`+c.merge+`}}`)
+		l := strings.Join(r.Limits, " ")
+		if r.Mode != result.ModeDryRun || strings.Contains(l, "FORWARD_TIMEOUT") != c.warn || strings.Contains(l, "504") != c.warn {
+			t.Errorf("%s merge=%q: warn=%v limits %v", c.file, c.merge, c.warn, r.Limits)
+		}
 	}
 }

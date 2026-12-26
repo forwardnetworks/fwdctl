@@ -7,7 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/ports"
 	"io"
 	"os"
 	"sort"
@@ -15,8 +15,9 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/modelport"
 	"github.com/forwardnetworks/fwdctl/nqelint"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // cell renders one value for a table or CSV: scalars as they are, nil as empty, anything nested as compact JSON.
@@ -251,7 +252,7 @@ type nqeRunOpts struct {
 
 // nqeRunCmd runs one NQE query from a file, a saved id or stdin and prints every row (paged for you), or one page with --limit/--offset.
 func nqeRunCmd(a *app, o nqeRunOpts) int {
-	stdin, stdout, stderr, session := a.in, a.out, a.err, a.session
+	stdin, stdout, stderr, open := a.in, a.out, a.err, a.session
 	network, file, snapshot, format, countBy, queryID, commitID, paramsFile, metaOut := &o.network, &o.file, &o.snapshot, &o.format, &o.countBy, &o.queryID, &o.commitID, &o.paramsFile, &o.metaOut
 	max, pageOffset, pageLimit, asyncRun, waitMax, paramKV := &o.max, &o.pageOffset, &o.pageLimit, &o.asyncRun, &o.waitMax, o.params
 	// asynchronous is the default: a query's duration and size cannot be known before it runs. --sync (or FORWARD_NQE_MODE=sync or syncfirst) asks for the one-request form.
@@ -319,7 +320,7 @@ func nqeRunCmd(a *app, o nqeRunOpts) int {
 		return usage
 	}
 	requestTimeout = *waitMax
-	sess, err := session()
+	sess, err := open()
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return usage
@@ -335,20 +336,20 @@ func nqeRunCmd(a *app, o nqeRunOpts) int {
 			fmt.Fprintln(stderr, "error: the network has no processed snapshot; nothing was read")
 			return 2
 		}
-		snap = fwd.SnapshotID(fwd.Context(*network, s))
+		snap = modelport.SnapshotID(modelport.SnapshotContext(*network, s))
 	}
 	started := time.Now()
-	run := fwd.NQERun{Query: string(src), QueryID: *queryID, CommitID: *commitID, Parameters: params, SnapshotID: snap}
+	run := modelport.NQERun{Query: string(src), QueryID: *queryID, CommitID: *commitID, Parameters: params, SnapshotID: snap}
 	var rows []map[string]any
 	var total int64
 	var truncated bool
-	meta := fwd.NQEMeta{Mode: "sync", Diagnostics: []fwd.QueryDiagnostic{}}
+	meta := modelport.NQEMeta{Mode: "sync", Diagnostics: []modelport.QueryDiagnostic{}}
 	paged := *pageLimit > 0
 	attempts := 0
 	for {
 		attempts++
 		if paged {
-			var pm fwd.NQEMeta
+			var pm modelport.NQEMeta
 			rows, total, pm, err = sess.RunNQEPage(context.Background(), *network, run, *pageLimit, *pageOffset, *asyncRun, *waitMax)
 			meta = pm
 			truncated = false
@@ -385,7 +386,7 @@ func nqeRunCmd(a *app, o nqeRunOpts) int {
 			return
 		}
 		if err != nil {
-			fwd.MetaFromError(&meta, err)
+			session.MetaFromError(&meta, err)
 		}
 		meta.Mode = map[bool]string{true: "async", false: "sync"}[*asyncRun]
 		if *pageLimit > 0 && total > int64(len(rows)) {
@@ -404,7 +405,7 @@ func nqeRunCmd(a *app, o nqeRunOpts) int {
 			fmt.Fprintln(stderr, "note: "+n)
 		}
 		b, _ := json.MarshalIndent(struct {
-			fwd.NQEMeta
+			modelport.NQEMeta
 			ElapsedSeconds float64 `json:"elapsed_seconds"`
 			Rows           int     `json:"rows"`
 			Total          int64   `json:"total"`
@@ -424,9 +425,9 @@ func nqeRunCmd(a *app, o nqeRunOpts) int {
 	}
 	defer writeMeta()
 	if err != nil {
-		if diags, msg, ok := fwd.QueryErrors(err); ok {
+		if diags, msg, ok := session.QueryErrors(err); ok {
 			fmt.Fprintf(stderr, "the query does not compile: %s\n", msg)
-			for _, d := range fwd.AnnotateDiagnostics(string(src), diags) {
+			for _, d := range modelport.AnnotateDiagnostics(string(src), diags) {
 				fmt.Fprintf(stderr, "  %s\n", d.Message)
 				if d.SourceLine != "" {
 					fmt.Fprintf(stderr, "    at: %s\n", d.SourceLine)
@@ -544,7 +545,7 @@ var transientSleep = time.Sleep
 
 // transientGatewayError is a 502, 503 or 504 from Forward or its gateway: a restart or an overloaded upstream, not an answer about the query. A read-only query can be repeated safely.
 func transientGatewayError(err error) bool {
-	var er *forward.ErrorResponse
+	var er *ports.ErrorResponse
 	if !errors.As(err, &er) || er.Response == nil {
 		return false
 	}

@@ -6,8 +6,10 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/model"
+	"github.com/forwardnetworks/fwdctl/modelport"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // maxFlowDiffFlows bounds the flows one flows view searches (two path searches each); maxFlowDiffPaths the paths listed per side.
@@ -18,7 +20,7 @@ const (
 
 // flowDiff searches each flow on the before and the after snapshot and says, per flow, whether its outcome changed and which paths are the same,
 // only before or only after (a path is its classification and the devices and interfaces it crosses). It judges nothing: verify does that.
-func flowDiff(ctx context.Context, s *fwd.Session, in verifyChangeInput) (result.Result, error) {
+func flowDiff(ctx context.Context, s session.Session, in verifyChangeInput) (result.Result, error) {
 	if len(in.Expectations) == 0 {
 		return result.Result{}, fmt.Errorf("%w: view flows takes expectations: the flows to compare (dst_ip, and src_ip or from; protocol and ports optional; expect is ignored)", ErrInvalidInput)
 	}
@@ -27,32 +29,32 @@ func flowDiff(ctx context.Context, s *fwd.Session, in verifyChangeInput) (result
 	}
 	rc, err := resolveChange(ctx, s, in.changeInput)
 	if err == errNoSelector {
-		return result.NewError(verifyChangeName, err.Error(), fwd.Context(in.NetworkID, nil)), nil
+		return result.NewError(verifyChangeName, err.Error(), modelport.SnapshotContext(in.NetworkID, nil)), nil
 	}
 	if err != nil {
 		return result.Result{}, err
 	}
-	cx := fwd.Context(in.NetworkID, rc.After)
+	cx := modelport.SnapshotContext(in.NetworkID, rc.After)
 	limits := append([]string(nil), rc.Limits...)
-	if rc.BeforeID == "" || !fwd.IsReady(rc.After) || !fwd.IsReady(rc.Before) {
+	if rc.BeforeID == "" || !session.IsReady(rc.After) || !session.IsReady(rc.Before) {
 		if len(limits) == 0 {
 			limits = []string{"the before or after snapshot is missing or not processed; nothing was compared"}
 		}
 		return result.NewUnknown(verifyChangeName, "There are not two processed snapshots to compare the flows on", cx, limits, result.Options{})
 	}
-	afterID := fwd.SnapshotID(cx)
-	beforePtr, afterPtr := &rc.BeforeID, fwd.SnapshotIDPtr(rc.After)
+	afterID := modelport.SnapshotID(cx)
+	beforePtr, afterPtr := &rc.BeforeID, session.SnapshotIDPtr(rc.After)
 	side := func(e expectation, snap string, ptr *string) (map[string]any, map[string]map[string]any, string, error) {
-		doc, err := s.SearchPaths(ctx, in.NetworkID, fwd.PathQuery{DstIP: e.DstIP, SrcIP: e.SrcIP, From: e.From, Protocol: protocolText(e.Protocol),
+		doc, err := s.SearchPaths(ctx, in.NetworkID, model.PathQuery{DstIP: e.DstIP, SrcIP: e.SrcIP, From: e.From, Protocol: protocolText(e.Protocol),
 			SrcPort: e.SrcPort, DstPort: e.DstPort, Intent: "PREFER_DELIVERED", SnapshotID: snap, WithNetworkFunctions: true})
 		if err != nil {
 			return nil, nil, "", err
 		}
-		verdict := fwd.Verdict(doc.Paths, doc.TimedOut)
+		verdict := model.Verdict(doc.Paths, doc.TimedOut)
 		bySig := map[string]map[string]any{}
 		var order []string
 		for _, p := range doc.Paths {
-			c := fwd.Classify(p)
+			c := model.Classify(p)
 			sig := pathSignature(p, c)
 			if _, ok := bySig[sig]; !ok {
 				bySig[sig] = pathEvidence(p, c, ptr).Detail

@@ -5,22 +5,23 @@ import (
 	"fmt"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/model"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // planCustomCommandGroup manages a network's custom command groups: the CLI commands (or SNMP OIDs) it adds to a device type's collection, which are not Forward built-ins. Create and update are checked with Forward's own
 // validation first (a command the device type refuses is reported in the dry run, before anything is sent). To stop one, update it with disabled true; delete removes it and needs confirm.
-func planCustomCommandGroup(ctx context.Context, s *fwd.Session, in editSourceInput) (*networkPlan, error) {
+func planCustomCommandGroup(ctx context.Context, s session.Session, in editSourceInput) (*networkPlan, error) {
 	if err := noSecretInputs(in); err != nil {
 		return nil, err
 	}
-	cur, _, err := s.Client.CustomCommandGroups.List(ctx, in.NetworkID)
+	cur, _, err := s.API().CustomCommandGroups.List(ctx, in.NetworkID)
 	if err != nil {
 		return nil, err
 	}
-	find := func(name string) *forward.CustomCommandGroup {
+	find := func(name string) *domain.CustomCommandGroup {
 		for i := range cur {
 			if cur[i].Name == name {
 				return &cur[i]
@@ -30,7 +31,7 @@ func planCustomCommandGroup(ctx context.Context, s *fwd.Session, in editSourceIn
 	}
 	exists := func(name string, want bool) func(context.Context) (bool, any, error) {
 		return func(ctx context.Context) (bool, any, error) {
-			l, _, e := s.Client.CustomCommandGroups.List(ctx, in.NetworkID)
+			l, _, e := s.API().CustomCommandGroups.List(ctx, in.NetworkID)
 			for _, g := range l {
 				if g.Name == name {
 					return want, nil, e
@@ -43,7 +44,7 @@ func planCustomCommandGroup(ctx context.Context, s *fwd.Session, in editSourceIn
 		if len(cmds) == 0 || len(types) == 0 {
 			return nil
 		}
-		bad, _, verr := s.Client.CustomCommandGroups.Validate(ctx, in.NetworkID, types, cmds)
+		bad, _, verr := s.API().CustomCommandGroups.Validate(ctx, in.NetworkID, types, cmds)
 		if verr != nil {
 			return verr
 		}
@@ -59,7 +60,7 @@ func planCustomCommandGroup(ctx context.Context, s *fwd.Session, in editSourceIn
 	fields := "name, deviceConnTypes, commands (CLI) or oids [{name, oid}] (SNMP), devices (names or globs; empty = every device of the types), disabled"
 	switch in.Action {
 	case "create":
-		var def forward.NewCustomCommandGroup
+		var def domain.NewCustomCommandGroup
 		if err := decodeDefinition(in.Definition, &def, fields); err != nil {
 			return nil, err
 		}
@@ -78,7 +79,7 @@ func planCustomCommandGroup(ctx context.Context, s *fwd.Session, in editSourceIn
 			undo:   "delete the group (action delete, name it, confirm its name)",
 			limits: []string{"the commands were checked with Forward's validation for the device types; a device login that cannot run one will fail its connectivity test as CUSTOM_COMMAND_AUTHORIZATION_FAILED", "this is a custom group of the network, not a Forward built-in"},
 			do: func(ctx context.Context) error {
-				_, err := s.Client.CustomCommandGroups.Create(ctx, in.NetworkID, def)
+				_, err := s.API().CustomCommandGroups.Create(ctx, in.NetworkID, def)
 				return err
 			},
 			verify: exists(def.Name, true)}, nil
@@ -87,7 +88,7 @@ func planCustomCommandGroup(ctx context.Context, s *fwd.Session, in editSourceIn
 		if g == nil {
 			return nil, nil
 		}
-		var def forward.CustomCommandGroupUpdate
+		var def domain.CustomCommandGroupUpdate
 		if err := decodeDefinition(in.Definition, &def, fields+" (partial: only what is given changes; commands or oids replace the whole list)"); err != nil {
 			return nil, err
 		}
@@ -105,12 +106,12 @@ func planCustomCommandGroup(ctx context.Context, s *fwd.Session, in editSourceIn
 		if err := validate(types, cmds); err != nil {
 			return nil, err
 		}
-		before, _ := fwd.Generic(g)
+		before, _ := model.Generic(g)
 		return &networkPlan{target: fmt.Sprintf("change custom command group %q on network %s", g.Name, in.NetworkID), action: "update_custom_command_group", before: before, after: def, reversible: true,
 			undo:   "update again with the before values (to stop a group without deleting it, set disabled true)",
 			limits: []string{"disabled keeps the group but stops collecting it; commands and oids replace the whole list", "this is a custom group of the network, not a Forward built-in"},
 			do: func(ctx context.Context) error {
-				_, err := s.Client.CustomCommandGroups.Update(ctx, in.NetworkID, g.Name, def)
+				_, err := s.API().CustomCommandGroups.Update(ctx, in.NetworkID, g.Name, def)
 				return err
 			}}, nil
 	case "delete":
@@ -118,15 +119,15 @@ func planCustomCommandGroup(ctx context.Context, s *fwd.Session, in editSourceIn
 		if g == nil {
 			return nil, nil
 		}
-		before, _ := fwd.Generic(g)
+		before, _ := model.Generic(g)
 		return &networkPlan{target: fmt.Sprintf("delete custom command group %q from network %s", g.Name, in.NetworkID), action: "delete_custom_command_group", before: before, reversible: true, confirm: g.Name,
 			undo:   "create the group again from the before values (action create)",
 			limits: []string{"its commands are no longer collected on the next collection; past snapshots keep what they collected. To stop it without removing it, update it with disabled true"},
 			do: func(ctx context.Context) error {
-				_, err := s.Client.CustomCommandGroups.Delete(ctx, in.NetworkID, g.Name)
+				_, err := s.API().CustomCommandGroups.Delete(ctx, in.NetworkID, g.Name)
 				return err
 			},
 			verify: exists(g.Name, false)}, nil
 	}
-	return nil, fmt.Errorf("%w: custom_command_group takes action create, update or delete", ErrInvalidInput)
+	return nil, refuseAction(in.Object)
 }

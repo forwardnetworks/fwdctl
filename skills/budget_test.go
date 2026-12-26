@@ -62,7 +62,7 @@ func TestAlwaysLoadedBudget(t *testing.T) {
 const (
 	maxReadInputs  = 8
 	maxWriteInputs = 14 // write skills stay at the old ceiling
-	maxInputsEver  = 16 // investigate-reachability takes return_path and explain (14) and through and leaving for its search form (16, Craig decided 2026-11-15); verify-change takes commit_id, object_kind, os and protocol for its Predict views (14); inspect-bgp-neighbors takes the routing-app option as one nested object (13); edit-checks takes incident and confirm for its ServiceNow incident actions (13); investigate-reachability takes 16 and find-nqe-query 13 (each raise is recorded on its own wideReadSkills line); every other skill stays at 12 or fewer
+	maxInputsEver  = 16 // investigate-reachability takes return_path and explain (14) and through and leaving for its search form (16, Craig decided 2026-11-15); verify-change takes commit_id, object_kind, os and protocol for its Predict views (14); inspect-bgp-neighbors takes the routing-app option as one nested object (13); edit-checks takes incident and confirm for its ServiceNow incident actions (13); investigate-reachability takes 16 and find-nqe-query and inspect-edge 13 (each raise is recorded on its own wideReadSkills line); every other skill stays at 12 or fewer
 )
 
 var wideReadSkills = map[string]int{
@@ -77,7 +77,7 @@ var wideReadSkills = map[string]int{
 	"inspect-platform":               10, // area license_usage takes start and end for its per-licence CCH series and use over time (a window, not an area of its own)
 	"verify-change":                  14, // view describe and view impact take device; view ai_summary adds summary_kind; views history and config add commit_id
 	"inspect-topology":               9,  // kind maps adds map_id (one saved map's coverage)
-	"inspect-edge":                   12, // view exits | public_addresses | trace_sources
+	"inspect-edge":                   13, // view exits | public_addresses | trace_sources | internet_advertised (its addresses and AS lists are one nested option, advertised, which raised 12 to 13)
 	"inspect-inventory":              11, // kind ip_owner adds ips; kind devices adds compare_to_snapshot_id
 	"inspect-access":                 12, // view activity adds since, until, method and status
 	"investigate-collection-failure": 9,  // view slow adds compare_to_snapshot_id

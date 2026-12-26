@@ -7,8 +7,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const (
@@ -45,13 +45,13 @@ func parseVSmartsUp(text string) (up []string, vsmartRows int) {
 
 // migrationCoverage reads each IOS XE SD-WAN edge's control connections from the newest processed snapshot and answers what controller mode needs to know: which vSmart system IPs each edge is connected to (state up),
 // the smallest set of vSmarts covering every edge (greedy), the edges with no vSmart rows or none up, and which edges the wizard's controllers (the addresses the connectivity tests found) do not reach.
-func migrationCoverage(ctx context.Context, s *fwd.Session, networkID string, edges []string, wizard []string) (map[string]any, []string) {
+func migrationCoverage(ctx context.Context, s session.Session, networkID string, edges []string, wizard []string) (map[string]any, []string) {
 	var limits []string
 	if len(edges) == 0 {
 		return nil, nil
 	}
 	snap, err := resolveSnapshot(ctx, s, networkID, "")
-	if err != nil || snap == nil || !fwd.IsReady(snap) {
+	if err != nil || snap == nil || !session.IsReady(snap) {
 		return nil, []string{"edge coverage was not computed: no processed snapshot to read the control connections from"}
 	}
 	sid := string(snap.ID)
@@ -76,7 +76,7 @@ func migrationCoverage(ctx context.Context, s *fwd.Session, networkID string, ed
 			defer func() { <-sem }()
 			data, _, derr := s.DeviceFile(ctx, networkID, e, controlConnectionsFile, sid, 4<<20)
 			switch {
-			case fwd.NotFound(derr):
+			case session.NotFound(derr):
 				reads[i].missing = true
 			case derr != nil:
 				reads[i].err = derr

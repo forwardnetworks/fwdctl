@@ -27,6 +27,7 @@ func tagRoutes(held bool) (map[string]fwdtest.Handler, *map[string][]string) {
 		return 200, out
 	}
 	return map[string]fwdtest.Handler{
+		snapsPath:                          fwdtest.Snapshots(), // no processed snapshot: the staging instant
 		"GET /api/networks/n1/device-tags": list,
 		"POST /api/networks/n1/device-tags": func(r *http.Request, body []byte) (int, any) {
 			if !held {
@@ -610,6 +611,9 @@ func TestEditDeviceTagsAppliesTheRestAndReportsEachRefusedDevice(t *testing.T) {
 // the first (and only) call refused: this once produced an applied result that listed an unmade change, which the validator rejected and hid Forward's reason
 func TestEditDeviceTagsAllRefusedIsAValidFailedResultWithTheReason(t *testing.T) {
 	routes, _ := tagRefusingRoutes("fw_vsys3")
+	if routes[snapsPath] == nil {
+		routes[snapsPath] = fwdtest.Snapshots()
+	}
 	r, _ := mustRun(t, "edit-device-tags", routes, `{"network_id":"n1","action":"add","devices":["fw_vsys3"],"tags":["lab"],"apply":true}`)
 	if r.Status != result.Failed || len(r.Changes) != 0 || !strings.Contains(jsonOf(r), "Unregistered device") {
 		t.Fatalf("%s %s %+v", r.Status, r.Finding, r.Changes)

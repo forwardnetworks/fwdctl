@@ -2,6 +2,7 @@ package skills
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -11,21 +12,22 @@ import (
 	"strings"
 	"time"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/model"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
-func planClassicDevice(ctx context.Context, s *fwd.Session, in editSourceInput) (*networkPlan, error) {
+func planClassicDevice(ctx context.Context, s session.Session, in editSourceInput) (*networkPlan, error) {
 	if err := noSecretInputs(in); err != nil {
 		return nil, err
 	}
-	cur, _, err := s.Client.ClassicDevices.List(ctx, in.NetworkID)
+	cur, _, err := s.API().ClassicDevices.List(ctx, in.NetworkID)
 	if err != nil {
 		return nil, err
 	}
-	find := func(name string) *forward.ClassicDevice {
+	find := func(name string) *domain.ClassicDevice {
 		for i := range cur {
 			if cur[i].Name == name {
 				return &cur[i]
@@ -46,16 +48,16 @@ func planClassicDevice(ctx context.Context, s *fwd.Session, in editSourceInput) 
 		if d == nil {
 			return nil, nil
 		}
-		before, _ := fwd.Generic(d)
+		before, _ := model.Generic(d)
 		return &networkPlan{target: fmt.Sprintf("delete device %q from the collection list of network %s", in.Name, in.NetworkID), action: "delete_device", before: before, after: nil, reversible: true, confirm: in.Name,
 			undo:   "add it again with the before values (edit-source object classic_device action create)",
 			limits: []string{"removing a device from the list stops it being collected; its past snapshots keep it. This changes the list of sources, not the device"},
 			do: func(ctx context.Context) error {
-				_, err := s.Client.ClassicDevices.Delete(ctx, in.NetworkID, in.Name)
+				_, err := s.API().ClassicDevices.Delete(ctx, in.NetworkID, in.Name)
 				return err
 			},
 			verify: func(ctx context.Context) (bool, any, error) {
-				l, _, e := s.Client.ClassicDevices.List(ctx, in.NetworkID)
+				l, _, e := s.API().ClassicDevices.List(ctx, in.NetworkID)
 				for _, x := range l {
 					if x.Name == in.Name {
 						return false, map[string]any{"still_listed": true}, e
@@ -80,18 +82,18 @@ func planClassicDevice(ctx context.Context, s *fwd.Session, in editSourceInput) 
 		if find(def.Name) != nil {
 			return nil, fmt.Errorf("%w: a device named %q is already in the list", ErrInvalidInput, def.Name)
 		}
-		req := forward.ClassicDeviceRequest{Name: def.Name, Host: def.Host, Type: def.Type, Port: def.Port, CLICredentialID: def.CLICredentialID, CLICredential2ID: def.CLICredential2ID, CLICredential3ID: def.CLICredential3ID,
+		req := domain.ClassicDeviceRequest{Name: def.Name, Host: def.Host, Type: def.Type, Port: def.Port, CLICredentialID: def.CLICredentialID, CLICredential2ID: def.CLICredential2ID, CLICredential3ID: def.CLICredential3ID,
 			HTTPCredentialID: def.HTTPCredentialID, SNMPCredentialID: def.SNMPCredentialID, JumpServerID: def.JumpServerID, CollectorID: def.CollectorID, Collect: def.Collect, Note: def.Note,
 			EnableSNMPCollection: def.EnableSNMP, CollectBGPAdvertisements: def.CollectBGP, BGPTableType: def.BGPTable, BGPPeerType: def.BGPPeer, BGPAndBMPFailureHandling: def.BGPFailure, DisableIPv6Collection: def.NoIPv6, FullCollectionLog: def.FullLog}
 		return &networkPlan{target: fmt.Sprintf("add device %q (%s) to the collection list of network %s", def.Name, def.Host, in.NetworkID), action: "add_device", before: nil, after: def, reversible: true,
 			undo:   "delete it from the list (edit-source object classic_device action delete)",
 			limits: []string{"credentials and the jump server are referred to by id (inspect-platform areas credentials, jump_servers); it is collected from the next collection, which edit-collection can start"},
 			do: func(ctx context.Context) error {
-				_, _, err := s.Client.ClassicDevices.Create(ctx, in.NetworkID, req)
+				_, _, err := s.API().ClassicDevices.Create(ctx, in.NetworkID, req)
 				return err
 			},
 			verify: func(ctx context.Context) (bool, any, error) {
-				l, _, e := s.Client.ClassicDevices.List(ctx, in.NetworkID)
+				l, _, e := s.API().ClassicDevices.List(ctx, in.NetworkID)
 				for _, x := range l {
 					if x.Name == def.Name {
 						return true, nil, e
@@ -105,6 +107,9 @@ func planClassicDevice(ctx context.Context, s *fwd.Session, in editSourceInput) 
 		}
 		var def classicDeviceDef
 		if err := decodeDefinition(in.Definition, &def, fields); err != nil {
+			return nil, err
+		}
+		if err := refuseNullInUpdate(in.Definition); err != nil {
 			return nil, err
 		}
 		d := find(in.Name)
@@ -123,8 +128,8 @@ func planClassicDevice(ctx context.Context, s *fwd.Session, in editSourceInput) 
 			nn := def.Name
 			patch.Name = &nn
 		}
-		before, _ := fwd.Generic(d)
-		after, _ := fwd.Generic(patch) // only the fields that change: the update is partial, so the rest of the device stays as it is
+		before, _ := model.Generic(d)
+		after, _ := model.Generic(patch) // only the fields that change: the update is partial, so the rest of the device stays as it is
 		if am, ok := after.(map[string]any); ok && len(patch.Clear) > 0 {
 			am["clear"] = patch.Clear
 		}
@@ -138,7 +143,7 @@ func planClassicDevice(ctx context.Context, s *fwd.Session, in editSourceInput) 
 		return &networkPlan{target: target, action: "update_device", before: before, after: after, reversible: true, undo: undo,
 			limits: limits,
 			do: func(ctx context.Context) error {
-				_, _, err := s.Client.ClassicDevices.Patch(ctx, in.NetworkID, in.Name, patch)
+				_, _, err := s.API().ClassicDevices.Patch(ctx, in.NetworkID, in.Name, patch)
 				return err
 			},
 			verify: func(ctx context.Context) (bool, any, error) {
@@ -146,7 +151,7 @@ func planClassicDevice(ctx context.Context, s *fwd.Session, in editSourceInput) 
 				if rename {
 					want = def.Name
 				}
-				l, _, e := s.Client.ClassicDevices.List(ctx, in.NetworkID)
+				l, _, e := s.API().ClassicDevices.List(ctx, in.NetworkID)
 				for _, x := range l {
 					if x.Name == want {
 						ok, bad := deviceHolds(x, patch)
@@ -159,7 +164,7 @@ func planClassicDevice(ctx context.Context, s *fwd.Session, in editSourceInput) 
 				return false, map[string]any{"device_listed": false}, e
 			}}, nil
 	}
-	return nil, fmt.Errorf("%w: object classic_device takes action create, update or delete", ErrInvalidInput)
+	return nil, refuseAction(in.Object)
 }
 
 // checkDeviceOptions checks a device's BGP collection options against Forward's enums (NewClassicDevice), so a typo fails at the dry run, not as a 400.
@@ -188,6 +193,18 @@ func checkDeviceOptions(table, peer, failure string) error {
 func bgpNeedsAdvertisements(table, peer string, collect *bool) error {
 	if (table != "" || peer != "") && (collect == nil || !*collect) {
 		return fmt.Errorf("%w: bgpTableType and bgpPeerType take effect only when collectBgpAdvertisements is true (Forward drops them otherwise); set it in the same call", ErrInvalidInput)
+	}
+	return nil
+}
+
+// refuseNullInUpdate refuses a null in a device update: it decodes as "not given", so it would never be sent and the property would stay.
+func refuseNullInUpdate(definition json.RawMessage) error {
+	var d map[string]json.RawMessage
+	if err := json.Unmarshal(definition, &d); err != nil {
+		return fmt.Errorf("%w: definition: %v", ErrInvalidInput, err)
+	}
+	if nulls := nullKeys(d); nulls != "" {
+		return fmt.Errorf("%w: %s is null, which would not be sent. To reset a property to unset name it in clear: [...]; to keep it, leave it out", ErrInvalidInput, nulls)
 	}
 	return nil
 }
@@ -239,8 +256,8 @@ type classicDeviceDef struct {
 }
 
 // patchFor builds the partial update this definition asks for, checking the collection options against the device as it is now.
-func (def classicDeviceDef) patchFor(cur *forward.ClassicDevice) (forward.ClassicDevicePatch, error) {
-	patch := forward.ClassicDevicePatch{Port: def.Port, Collect: def.Collect}
+func (def classicDeviceDef) patchFor(cur *domain.ClassicDevice) (domain.ClassicDevicePatch, error) {
+	patch := domain.ClassicDevicePatch{Port: def.Port, Collect: def.Collect}
 	set := func(v string, to **string) {
 		if v != "" {
 			x := v
@@ -312,12 +329,12 @@ func clearableNames() []string {
 }
 
 // maxDeviceTestNames is how many classic devices one test call may name (the SDK's cap on a bulk start).
-const maxDeviceTestNames = forward.MaxConnectivityTestDevices
+const maxDeviceTestNames = domain.MaxConnectivityTestDevices
 
 // planClassicDeviceTest queues Forward's connectivity test of a small named set of classic devices. Each test connects to the device's host from its collector (the one it is pinned to, else the network's default),
 // so the dry run lists them and says so; apply needs confirm equal to the number of devices. A name that is not a classic device refuses the whole call; there is no whole-network form. With definition wait_seconds the
 // apply waits for each device's stored result to be newer than the moment the tests were queued and returns them.
-func planClassicDeviceTest(ctx context.Context, s *fwd.Session, in editSourceInput, cur []forward.ClassicDevice) (*networkPlan, error) {
+func planClassicDeviceTest(ctx context.Context, s session.Session, in editSourceInput, cur []domain.ClassicDevice) (*networkPlan, error) {
 	var def struct {
 		Names       []string `json:"names"`
 		WaitSeconds int      `json:"wait_seconds"`
@@ -339,7 +356,7 @@ func planClassicDeviceTest(ctx context.Context, s *fwd.Session, in editSourceInp
 	if len(names) > maxDeviceTestNames {
 		return nil, fmt.Errorf("%w: %d devices named; one call tests at most %d: test a smaller set", ErrInvalidInput, len(names), maxDeviceTestNames)
 	}
-	byName := map[string]forward.ClassicDevice{}
+	byName := map[string]domain.ClassicDevice{}
 	for _, d := range cur {
 		byName[d.Name] = d
 	}
@@ -384,7 +401,7 @@ func planClassicDeviceTest(ctx context.Context, s *fwd.Session, in editSourceInp
 			"needs the TEST_COLLECTION_SOURCES permission",
 		},
 		do: func(ctx context.Context) error {
-			resp, err := s.Client.ConnectivityTests.BulkStart(ctx, in.NetworkID, names)
+			resp, err := s.API().ConnectivityTests.BulkStart(ctx, in.NetworkID, names)
 			queuedAt = time.Now()
 			if resp != nil && resp.Response != nil {
 				if t, perr := http.ParseTime(resp.Header.Get("Date")); perr == nil {
@@ -418,7 +435,7 @@ func planClassicDeviceTest(ctx context.Context, s *fwd.Session, in editSourceInp
 }
 
 // waitForDeviceTests polls the named classic devices until each has a stored test that ended after the tests were queued, or the wait runs out.
-func waitForDeviceTests(ctx context.Context, s *fwd.Session, networkID string, names []string, queuedAt *time.Time, wait time.Duration) (bool, any, error) {
+func waitForDeviceTests(ctx context.Context, s session.Session, networkID string, names []string, queuedAt *time.Time, wait time.Duration) (bool, any, error) {
 	deadline := time.Now().Add(wait)
 	since := queuedAt.Add(-2 * time.Second)
 	want := map[string]bool{}
@@ -515,7 +532,7 @@ func checkSessionAndThresholds(def classicDeviceDef) error {
 var sourceNameRE = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 
 // renameCheck validates a classic device rename: the new name uses letters, digits, dots, hyphens and underscores, and no other collection source of the network has it (ignoring case). A case-only change is not a rename.
-func renameCheck(ctx context.Context, s *fwd.Session, networkID, oldName, newName string, classic []forward.ClassicDevice) error {
+func renameCheck(ctx context.Context, s session.Session, networkID, oldName, newName string, classic []domain.ClassicDevice) error {
 	if !sourceNameRE.MatchString(newName) {
 		return fmt.Errorf("%w: a source name uses letters, digits, dots, hyphens and underscores, not %q", ErrInvalidInput, newName)
 	}
@@ -527,19 +544,21 @@ func renameCheck(ctx context.Context, s *fwd.Session, networkID, oldName, newNam
 			return fmt.Errorf("%w: the name %q is already used by another classic device (names are unique ignoring case across every collection source)", ErrInvalidInput, newName)
 		}
 	}
-	if setups, _, err := s.Client.ControllerManagedSetups.List(ctx, networkID); err == nil {
-		for _, st := range setups {
-			names := []string{st.Name}
-			for _, c := range st.Controllers {
-				names = append(names, c.Name)
-			}
-			for _, m := range st.ManagedDevices {
-				names = append(names, m.Name)
-			}
-			for _, n := range names {
-				if strings.EqualFold(n, newName) {
-					return fmt.Errorf("%w: the name %q is already used by a controller setup or one of its devices (names are unique ignoring case across every collection source)", ErrInvalidInput, newName)
-				}
+	setups, _, err := s.API().ControllerManagedSetups.List(ctx, networkID)
+	if err != nil {
+		return fmt.Errorf("the rename was refused and nothing was changed: the network's controller setups could not be listed, so whether %q is already used by one of them is unknown: %w", newName, err)
+	}
+	for _, st := range setups {
+		names := []string{st.Name}
+		for _, c := range st.Controllers {
+			names = append(names, c.Name)
+		}
+		for _, m := range st.ManagedDevices {
+			names = append(names, m.Name)
+		}
+		for _, n := range names {
+			if strings.EqualFold(n, newName) {
+				return fmt.Errorf("%w: the name %q is already used by a controller setup or one of its devices (names are unique ignoring case across every collection source)", ErrInvalidInput, newName)
 			}
 		}
 	}

@@ -124,6 +124,7 @@ func defaultConfigPath() string {
 // applyConnectionOptions puts the connection (flags, then the saved config and token file for whatever they leave empty) into the environment the session reads.
 func applyConnectionOptions(o connOptions) error {
 	url, user, passFile, cfg, tokenFile, insecure := o.url, o.username, o.passwordFile, o.configFile, o.tokenFile, o.insecure
+	envURL := os.Getenv("FORWARD_URL")
 	if o.profile != "" {
 		if cfg != "" {
 			return errors.New("give --profile or --config, not both")
@@ -197,6 +198,11 @@ func applyConnectionOptions(o connOptions) error {
 		}
 	}
 	set("FORWARD_URL", url, c.URL)
+	// an exported FORWARD_UI_URL belongs to the exported FORWARD_URL: when a flag, profile, config or token file moved the login to another
+	// Forward, it is dropped, so a link never puts one instance's ids on another's host (the base then falls back to the new FORWARD_URL)
+	if os.Getenv("FORWARD_URL") != envURL {
+		os.Unsetenv("FORWARD_UI_URL")
+	}
 	set("FORWARD_USERNAME", user, c.Username)
 	set("FORWARD_CA_BUNDLE", expandHome(o.caBundle), expandHome(c.CABundle))
 	if insecure || (c.Insecure && os.Getenv("FORWARD_INSECURE") == "") {

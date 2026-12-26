@@ -8,6 +8,7 @@ metadata:
   summary: "aliases"
   maturity: "1"
   class: write
+  placement: "model_ok"
   effect: "snapshot"
   secrets: "false"
   reversible: "true"

@@ -4,19 +4,19 @@ import (
 	"context"
 	"errors"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/ports"
 )
 
 // CollectionProgress is the collection currently running for a network, if any.
-func (s *Session) CollectionProgress(ctx context.Context, networkID string) (*forward.CollectionProgress, error) {
+func (s *Session) CollectionProgress(ctx context.Context, networkID string) (*ports.CollectionProgress, error) {
 	p, _, err := s.Client.CollectorTasks.Progress(ctx, networkID)
 	return p, err
 }
 
 // RecentTasks lists the network's most recent collector tasks (Forward filters the window before the network, so older
 // matching tasks can be outside it).
-func (s *Session) RecentTasks(ctx context.Context, networkID string, limit int32) ([]forward.CollectorTask, error) {
-	tasks, _, err := s.Client.CollectorTasks.List(ctx, forward.CollectorTaskListOptions{NetworkID: networkID, Limit: &limit})
+func (s *Session) RecentTasks(ctx context.Context, networkID string, limit int32) ([]ports.CollectorTask, error) {
+	tasks, _, err := s.Client.CollectorTasks.List(ctx, ports.CollectorTaskListOptions{NetworkID: networkID, Limit: &limit})
 	if err == nil {
 		s.Annotate(intp(len(tasks)), false)
 	}
@@ -24,7 +24,7 @@ func (s *Session) RecentTasks(ctx context.Context, networkID string, limit int32
 }
 
 // DeviceCollectionStatuses reads each device's collection status.
-func (s *Session) DeviceCollectionStatuses(ctx context.Context, networkID string) ([]forward.DeviceCollectionStatus, error) {
+func (s *Session) DeviceCollectionStatuses(ctx context.Context, networkID string) ([]ports.DeviceCollectionStatus, error) {
 	st, _, err := s.Client.Collections.DeviceStatuses(ctx, networkID)
 	if err == nil {
 		s.Annotate(intp(len(st)), false)
@@ -33,7 +33,7 @@ func (s *Session) DeviceCollectionStatuses(ctx context.Context, networkID string
 }
 
 // CollectorAttachment reads which collector serves the network.
-func (s *Session) CollectorAttachment(ctx context.Context, networkID string) (*forward.CollectorAttachment, error) {
+func (s *Session) CollectorAttachment(ctx context.Context, networkID string) (*ports.CollectorAttachment, error) {
 	a, _, err := s.Client.Collectors.Attachment(ctx, networkID)
 	return a, err
 }
@@ -41,14 +41,14 @@ func (s *Session) CollectorAttachment(ctx context.Context, networkID string) (*f
 // StartCollection starts a network collection and returns its task id. active is true when Forward refused because one is running.
 func (s *Session) StartCollection(ctx context.Context, networkID string) (taskID string, active bool, err error) {
 	id, _, err := s.Client.CollectorTasks.Start(ctx, networkID)
-	if errors.Is(err, forward.ErrCollectionAlreadyInProgress) {
+	if errors.Is(err, ports.ErrCollectionAlreadyInProgress) {
 		return "", true, nil
 	}
 	return id, false, err
 }
 
 // CollectorTask reads one collector task. nil means there is no such task.
-func (s *Session) CollectorTask(ctx context.Context, taskID string) (*forward.CollectorTask, error) {
+func (s *Session) CollectorTask(ctx context.Context, taskID string) (*ports.CollectorTask, error) {
 	t, _, err := s.Client.CollectorTasks.Get(ctx, taskID)
 	if NotFound(err) {
 		return nil, nil
@@ -81,7 +81,7 @@ func (s *Session) CollectorConcurrency(ctx context.Context, networkID string) (n
 		return a.CollectorName, 0, false, err
 	}
 	if st == nil {
-		return a.CollectorName, forward.DefaultCollectorConcurrency, true, nil
+		return a.CollectorName, ports.DefaultCollectorConcurrency, true, nil
 	}
 	return a.CollectorName, st.EffectiveConcurrency(), st.Concurrency == nil, nil
 }

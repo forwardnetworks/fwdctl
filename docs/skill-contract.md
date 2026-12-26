@@ -44,11 +44,13 @@ Every skill returns the envelope in `schema/skill-result.schema.json`, built wit
 |---|---|
 | `status` | `ok` (objective holds), `failed` (a finding), `unknown` (data cannot decide), `error` (skill could not run) |
 | `confidence` | `deterministic` (read from the twin), `inferred`, `unknown` |
-| `evidence[]` | typed items, each with the operation and snapshot it came from |
+| `evidence[]` | typed items, each with the operation it came from, and the snapshot when it is a Forward read; a read from another system names that system (`source.system`) and its own reference (`source.reference`), and its operation is that system's. The kind `intent` is what someone says should hold, not what was observed: it names its author, and a result resting on intent alone is never `ok` |
 | `limits[]` | what was not measured, truncated or unavailable |
 | `omitted[]` | every list that was cut or paged: `what`, `total`, `shown`, `from`, `next` (how to see the rest); absent when nothing was cut. Each is also written into `limits` |
 | `next_actions[]` | skills that may follow; a recommendation, never a command |
-| `context` | network, snapshot id/time, current/historical/predicted |
+| `context` | network, snapshot id/time, current/historical/predicted; `system` and `reference` when the result was read from something other than Forward (for example a stored fact or a policy check) |
+| `error` | only on `error`: `{code, message, hint, field, retryable}`, the structured form of the failure; `code` is a kebab-case word and the finer reason when `error_kind` is also set |
+| `changes[].idempotency_key` | optional: identifies a write, so two results of a retried call can be seen to be the same one; it never changes validity |
 | `error_kind` | only on `error`: why the run could not complete (`refused`, `invalid_input`, `auth`, `forbidden`, `not_found`, `rate_limited`, `timeout`, `tls`, `connection`, `upstream`, `rejected`, `other`), for a caller that branches without parsing the finding |
 
 Rules the schema enforces mechanically:

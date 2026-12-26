@@ -3,15 +3,20 @@
 package fwdtest
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/osfiles"
 )
 
 // Call is one request the fake received.
@@ -71,7 +76,7 @@ func NewWith(t *testing.T, routes map[string]Handler, adjust func(*fwd.Config)) 
 	s.Server = httptest.NewServer(http.HandlerFunc(s.serve))
 	t.Cleanup(s.Close)
 	// the fake answers the one-request NQE route; a test of the asynchronous default asks for it with adjust (NQEMode "" or "async")
-	cfg := fwd.Config{BaseURL: s.URL, Username: "k", Password: "s", HTTPClient: s.Client(), NQEMode: "sync", RetryDelay: time.Millisecond}
+	cfg := fwd.Config{Host: osfiles.NewHost(), BaseURL: s.URL, Username: "k", Password: "s", HTTPClient: s.Client(), NQEMode: "sync", RetryDelay: time.Millisecond}
 	if adjust != nil {
 		adjust(&cfg)
 	}
@@ -90,6 +95,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(body) > 0 {
 		_ = json.Unmarshal(body, &c.Body)
+		recordQuery(body)
 	}
 	s.mu.Lock()
 	s.calls = append(s.calls, c)
@@ -125,4 +131,17 @@ func (s *Server) Called(method, path string) bool {
 		}
 	}
 	return false
+}
+
+// recordQuery keeps the NQE text a test run sends, one file per distinct query, in the directory FWDTEST_QUERY_DIR names, so that the queries
+// the skills assemble can be checked against one release's schema (scripts/check-forward-release.sh). Unset, nothing is written.
+func recordQuery(body []byte) {
+	dir := os.Getenv("FWDTEST_QUERY_DIR")
+	var req struct {
+		Query string `json:"query"`
+	}
+	if dir == "" || json.Unmarshal(body, &req) != nil || req.Query == "" {
+		return
+	}
+	_ = os.WriteFile(filepath.Join(dir, fmt.Sprintf("%x.nqe", sha256.Sum256([]byte(req.Query)))), []byte(req.Query), 0o600)
 }

@@ -368,6 +368,11 @@
     "rival": "inspect-inventory"
   },
   {
+    "query": "Is our public block 198.19.217.0/24 advertised to the internet, and through which ISP sessions?",
+    "expect": "inspect-edge",
+    "rival": "inspect-bgp-neighbors"
+  },
+  {
     "query": "Who owns 198.19.241.29? Which device and interface has that IP address?",
     "expect": "inspect-inventory",
     "rival": "inspect-topology"
@@ -409,6 +414,11 @@
   },
   {
     "query": "Build a change set from these CLI lines for sw1, I have not approved anything yet",
+    "expect": "edit-change-set",
+    "rival": "verify-change"
+  },
+  {
+    "query": "Replace a firewall rule in a change set, dry run only",
     "expect": "edit-change-set",
     "rival": "verify-change"
   },
@@ -766,5 +776,15 @@
     "query": "A webhook is not arriving at our monitoring system; what did its last test return?",
     "expect": "inspect-platform",
     "rival": "inspect-collection"
+  },
+  {
+    "query": "Wait until snapshot S finishes processing, then tell me",
+    "expect": "inspect-snapshots",
+    "rival": "edit-snapshot"
+  },
+  {
+    "query": "I started advanced reachability; wait for it to finish",
+    "expect": "inspect-snapshots",
+    "rival": "edit-advanced-reachability"
   }
 ]

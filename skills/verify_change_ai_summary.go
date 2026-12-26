@@ -5,13 +5,14 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/modelport"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // aiSummary is verify-change view ai_summary: Forward's own AI explains a difference, in words. The kinds are config (what changed in the configurations), impact (what the change does to the network), failure (why checks fail) and overview (a name, description and
 // tags for a change set). It works on any two snapshots, a prediction and its base included. It is generation, not a read: Forward's AI service receives the diff, so the view is the opt-in, the AI organization properties are read first, and the text is labelled generated.
-func aiSummary(ctx context.Context, s *fwd.Session, in verifyChangeInput, kind string) (result.Result, error) {
+func aiSummary(ctx context.Context, s session.Session, in verifyChangeInput, kind string) (result.Result, error) {
 	if kind == "" {
 		kind = "impact"
 	}
@@ -20,7 +21,7 @@ func aiSummary(ctx context.Context, s *fwd.Session, in verifyChangeInput, kind s
 	default:
 		return result.Result{}, fmt.Errorf("%w: summary_kind must be config, impact, failure or overview", ErrInvalidInput)
 	}
-	cx := fwd.Context(in.NetworkID, nil)
+	cx := modelport.SnapshotContext(in.NetworkID, nil)
 	// the organization properties that switch Forward's AI on: AI_ALLOWED for all, then the one for this kind
 	need := map[string]string{"config": "predict_ai_assist", "impact": "predict_ai_assist", "overview": "predict_ai_assist", "failure": "predict_failure_summary_assist"}[kind]
 	eff, perr := s.EffectiveOrgConfig(ctx)
@@ -58,12 +59,12 @@ func aiSummary(ctx context.Context, s *fwd.Session, in verifyChangeInput, kind s
 		if err != nil {
 			return result.Result{}, err
 		}
-		cx = fwd.Context(in.NetworkID, rc.After)
-		if rc.BeforeID == "" || !fwd.IsReady(rc.Before) || !fwd.IsReady(rc.After) {
+		cx = modelport.SnapshotContext(in.NetworkID, rc.After)
+		if rc.BeforeID == "" || !session.IsReady(rc.Before) || !session.IsReady(rc.After) {
 			return result.NewUnknown(verifyChangeName, "There is nothing to summarize: a snapshot is missing or not processed", cx, append([]string{"nothing was sent to Forward's AI service"}, rc.Limits...), result.Options{})
 		}
-		afterID := fwd.SnapshotID(cx)
-		snapshotID = fwd.SnapshotIDPtr(rc.After)
+		afterID := modelport.SnapshotID(cx)
+		snapshotID = session.SnapshotIDPtr(rc.After)
 		detail["before_snapshot_id"], detail["after_snapshot_id"] = rc.BeforeID, afterID
 		switch kind {
 		case "config":

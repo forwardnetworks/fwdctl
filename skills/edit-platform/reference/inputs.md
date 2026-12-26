@@ -10,7 +10,7 @@ A secret (an S3 secret key, a ServiceNow or Infoblox password, a license key) is
 | `banners` | `update` | the banner id | any of the create fields | update back |
 | `banners` | `delete` | the banner id | | **none**; `confirm` = the id |
 | `webhooks` | `create` | | `name`, `url`, `description`, `enabled`, `disable_ssl_validation`, `event_params` | delete it |
-| `webhooks` | `update` | the webhook | `name`, `description`, `url`, `enabled`, `disable_ssl_validation`, `event_params`, `template`; a new credential: `credential_type`, `credential_username` and the password as the secret | update back (a replaced credential cannot be read back) |
+| `webhooks` | `update` | the webhook | `name`, `description`, `url`, `enabled`, `disable_ssl_validation`, `event_params`, `template`; a new credential: `credential_type`, `credential_username` and the password as the secret | update back, without `url` when it is shown shortened; an old address, template or credential is not shown, so note it first |
 | `webhooks` | `delete` | the webhook | | **none**; `confirm` = the name |
 | `certificates` | `add` | | `name`, `certificate` (PEM text) | delete it |
 | `certificates` | `delete` | the certificate | | add it back |
@@ -57,4 +57,4 @@ Detail: `reference/areas.md`.
 
 Backups need the system administrator role (Forward answers 403 otherwise) and exist only on Kubernetes deployments (elsewhere the result says the deployment does not serve the route). A trigger does not wait. Restore is not here; Rapid7 sources are in `edit-source` (they belong to a network); an uploaded CVE index is applied in the background and not waited for; licensing, SAML and organizations are for a system or platform administrator; a token cannot be created here because its secret would be returned; a trigger starts the backup and does not wait. Deleting an access label widens the access of every group that used it.
 
-Webhook credentials and templates are not set here (webhook schemas are unpublished by Forward). A certificate is not trusted by collectors until `apply` pushes it, and a push does not wait for the collectors, so completion is not proven.
+A webhook's credential and template are set by `update`, not by `create` (webhook schemas are unpublished by Forward). A certificate is not trusted by collectors until `apply` pushes it, and a push does not wait for the collectors, so completion is not proven.

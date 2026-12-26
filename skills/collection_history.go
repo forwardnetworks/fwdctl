@@ -8,10 +8,10 @@ import (
 	"sync"
 	"time"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const (
@@ -25,9 +25,9 @@ const (
 )
 
 type historyPoint struct {
-	sn      forward.Snapshot
-	metrics *forward.SnapshotMetrics
-	task    *forward.CollectorTask
+	sn      domain.Snapshot
+	metrics *domain.SnapshotMetrics
+	task    *domain.CollectorTask
 	notes   []string
 	// gap is the longest idle stretch inside the run (from the per-device start times), read for the newest few collections only
 	gap         map[string]any
@@ -44,12 +44,12 @@ func rfc(t string) (time.Time, bool) {
 // collectionHistory is view history: how long each recent collection took, with the devices it covered. Forward records a collection and a processing duration on every
 // collected snapshot and ties the snapshot to the collector task that made it, so this reads the snapshots themselves and is not limited to the short window of recent
 // collector tasks that inspect-collection shows. A reprocess or an import is not a collection and is left out.
-func collectionHistory(ctx context.Context, s *fwd.Session, in collectionInput, cx result.Context) (result.Result, error) {
+func collectionHistory(ctx context.Context, s session.Session, in collectionInput, cx result.Context) (result.Result, error) {
 	all, err := s.Snapshots(ctx, in.NetworkID)
 	if err != nil {
 		return result.Result{}, err
 	}
-	var collected []forward.Snapshot
+	var collected []domain.Snapshot
 	for _, sn := range all {
 		if !sn.Predicted() && !sn.IsDraft && sn.ProcessingTrigger == "COLLECTION" {
 			collected = append(collected, sn)
@@ -77,11 +77,11 @@ func collectionHistory(ctx context.Context, s *fwd.Session, in collectionInput, 
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			m, _, err := s.Client.Snapshots.Metrics(ctx, string(p.sn.ID))
+			m, _, err := s.API().Snapshots.Metrics(ctx, string(p.sn.ID))
 			switch {
 			case err == nil:
 				p.metrics = m
-			case fwd.NotFound(err):
+			case session.NotFound(err):
 				p.notes = append(p.notes, "Forward holds no metrics for this snapshot")
 			default:
 				p.notes = append(p.notes, "metrics could not be read: "+err.Error())
@@ -90,9 +90,9 @@ func collectionHistory(ctx context.Context, s *fwd.Session, in collectionInput, 
 				if !strings.HasPrefix(id, "P") {
 					id = "P" + id // Forward records the task id without its prefix
 				}
-				if t, _, err := s.Client.CollectorTasks.Get(ctx, id); err == nil {
+				if t, _, err := s.API().CollectorTasks.Get(ctx, id); err == nil {
 					p.task = t
-				} else if !fwd.NotFound(err) {
+				} else if !session.NotFound(err) {
 					p.notes = append(p.notes, "the collector task could not be read: "+err.Error())
 				}
 			}
@@ -100,8 +100,8 @@ func collectionHistory(ctx context.Context, s *fwd.Session, in collectionInput, 
 				return
 			}
 			// the newest few rows also get the idle stretch and the timed-out subtasks; a measurement that fails is a note on the row and a null, never a zero
-			switch cm, _, err := s.Client.Snapshots.CollectionMetrics(ctx, in.NetworkID, string(p.sn.ID)); {
-			case err != nil && fwd.NotFound(err):
+			switch cm, _, err := s.API().Snapshots.CollectionMetrics(ctx, in.NetworkID, string(p.sn.ID)); {
+			case err != nil && session.NotFound(err):
 				p.notes = append(p.notes, "idle stretch not measured: Forward holds no per-device collection metrics for this snapshot")
 			case err != nil:
 				p.notes = append(p.notes, "idle stretch not measured: "+err.Error())
@@ -189,7 +189,7 @@ func collectionHistory(ctx context.Context, s *fwd.Session, in collectionInput, 
 				shownTask[id] = true
 			}
 		}
-		snapOf := map[string]forward.Snapshot{}
+		snapOf := map[string]domain.Snapshot{}
 		for _, sn := range all {
 			if id := strings.TrimPrefix(string(sn.CollectionTaskID), "P"); id != "" {
 				snapOf[id] = sn
@@ -312,7 +312,7 @@ func collectionHistory(ctx context.Context, s *fwd.Session, in collectionInput, 
 	}
 	return result.Build(collectionFailureName, result.OK, finding, result.Deterministic, cx, result.Options{Limits: limits, Omitted: omitted,
 		NextActions: []string{"investigate-collection-failure", "inspect-collection", "inspect-snapshots"},
-		Evidence:    []result.Evidence{result.NewEvidence(result.EvCollection, "getSnapshotMetrics", fwd.SnapshotIDPtr(&shown[0]), d, finding)}})
+		Evidence:    []result.Evidence{result.NewEvidence(result.EvCollection, "getSnapshotMetrics", session.SnapshotIDPtr(&shown[0]), d, finding)}})
 }
 
 // dur writes seconds as 3h20m, 12m05s or 45s.

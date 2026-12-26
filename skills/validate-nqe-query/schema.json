@@ -31,7 +31,8 @@
     },
     "sample_rows": {
       "type": "integer",
-      "minimum": 1
+      "minimum": 1,
+      "description": "Rows returned, default 5; more than 200 returns 200. Page with offset."
     },
     "offset": {
       "type": "integer",

@@ -5,8 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/modelport"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const annotateSnapshotName = editSnapshotName
@@ -23,7 +24,7 @@ type annotateSnapshotInput struct {
 // annotateSnapshot sets the note on one snapshot, for example "before change X". It reads the current note first, so the dry run
 // shows what would be replaced and the applied result carries the value to put back. It never sets a favourite: the SDK has no
 // call to undo one.
-func annotateSnapshot(ctx context.Context, s *fwd.Session, raw json.RawMessage) (result.Result, error) {
+func annotateSnapshot(ctx context.Context, s session.Session, raw json.RawMessage) (result.Result, error) {
 	var in annotateSnapshotInput
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return result.Result{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
@@ -43,7 +44,7 @@ func annotateSnapshot(ctx context.Context, s *fwd.Session, raw json.RawMessage) 
 		return result.NewUnknown(annotateSnapshotName, fmt.Sprintf("The network holds no snapshot %s", in.SnapshotID), cx,
 			[]string{"no such snapshot in this network (ids are matched exactly); nothing was changed"}, result.Options{NextActions: []string{"inspect-snapshots"}})
 	}
-	cx = fwd.Context(in.NetworkID, sn)
+	cx = modelport.SnapshotContext(in.NetworkID, sn)
 	target := "snapshot " + in.SnapshotID
 	prior, want := sn.Note, *in.Note
 	ch := result.Change{Action: "set_note", Target: target, Before: prior, After: want, Reversible: true,

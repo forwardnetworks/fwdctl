@@ -7,8 +7,10 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/model"
+	"github.com/forwardnetworks/fwdctl/modelport"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // invServicesRows reads, for each device that completed collection (a virtual context is flagged by its physical name, not dropped here), the servers configured for DNS, syslog, TACACS+
@@ -62,10 +64,10 @@ func serverSet(v any) (string, int) {
 
 // inventoryServices is kind services: which devices have no DNS, syslog, TACACS+ or NTP server configured, and which server sets are in use. A device with no server is a fact about its
 // configuration, not by itself a defect (a lab router may not need TACACS), so the answer is counts and lists and never a pass.
-func inventoryServices(ctx context.Context, s *fwd.Session, in inventoryInput, cx result.Context, limits []string) (result.Result, error) {
-	rows, nqeTotal, truncated, err := s.RunNQEAll(ctx, in.NetworkID, fwd.SnapshotID(cx), invServicesRows, 50000)
+func inventoryServices(ctx context.Context, s session.Session, in inventoryInput, cx result.Context, limits []string) (result.Result, error) {
+	rows, nqeTotal, truncated, err := s.RunNQEAll(ctx, in.NetworkID, modelport.SnapshotID(cx), invServicesRows, 50000)
 	if err != nil {
-		if diags, _, isQuery := fwd.QueryErrors(err); isQuery && missingServicesField(diags, err) {
+		if diags, _, isQuery := session.QueryErrors(err); isQuery && missingServicesField(diags, err) {
 			return result.NewUnknown(inventoryName, "This Forward does not offer device services in NQE, so DNS, syslog, TACACS+ and NTP servers cannot be read here", cx,
 				append(limits, "device.services needs Forward 26.11 and the organization property NQE_DEVICE_SERVICES (inspect-environment shows it); the read failed: "+err.Error()), result.Options{NextActions: []string{"inspect-environment", "inspect-device-files"}})
 		}
@@ -201,7 +203,7 @@ func inventoryServices(ctx context.Context, s *fwd.Session, in inventoryInput, c
 
 // missingServicesField says a query error is Forward's "Record does not have field" for services: the field is absent from this build or organization. Any other failure (a timeout, a permission error,
 // a different query error) is not this.
-func missingServicesField(diags []fwd.QueryDiagnostic, err error) bool {
+func missingServicesField(diags []model.QueryDiagnostic, err error) bool {
 	for _, d := range diags {
 		if strings.Contains(d.Message, "does not have field") && strings.Contains(d.Message, "services") {
 			return true

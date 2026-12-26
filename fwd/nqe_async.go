@@ -8,53 +8,10 @@ import (
 	"strings"
 	"time"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/ports"
+	"github.com/forwardnetworks/fwdctl/modelport"
+	"github.com/forwardnetworks/fwdctl/session"
 )
-
-// NQEMeta is what a run knew about itself beyond its rows: the execution Forward gave it (async runs), its outcome and timing, and, for a run that failed,
-// the HTTP status and the diagnostics Forward returned, so a caller can tell a transport or capacity failure (HTTP 503) from an outcome of the query itself.
-type NQEMeta struct {
-	Mode            string `json:"mode"` // sync | async
-	ExecutionKey    string `json:"execution_key,omitempty"`
-	Status          string `json:"status,omitempty"`
-	Outcome         string `json:"outcome,omitempty"`
-	CompletionType  string `json:"completion_type,omitempty"`
-	MillisExecuting *int64 `json:"millis_executing,omitempty"`
-	RowsProduced    *int64 `json:"rows_produced,omitempty"`
-	// LikelyCached says the wall time was far below the execution time Forward recorded: the result was served from its cache, so the timing is not a cold measurement.
-	LikelyCached bool `json:"likely_cached,omitempty"`
-	// QueuedMillis is measured by this client: the time from submitting the execution to the first status that was no longer waiting (EXECUTING or done). It covers Forward's queue and analysis wait,
-	// to the granularity of the poll (about a second); the wall time minus MillisExecuting minus this is transfer and polling.
-	QueuedMillis *int64 `json:"queued_millis,omitempty"`
-	// EstimatedTotalBytes is, for one page of a larger result, the size the whole result would be as text (extrapolated from the page), so a job can choose to page before paying for the full run.
-	EstimatedTotalBytes *int64 `json:"estimated_total_bytes,omitempty"`
-	// Note is advice about this run, for example that a failure came from Forward's cache.
-	Note string `json:"note,omitempty"`
-	// Attempts is how many times the run was tried when --retry-transient allowed more than one; TransportClean is false when a retry was needed (a Forward restart or a gateway failure).
-	Attempts       int               `json:"attempts,omitempty"`
-	TransportClean *bool             `json:"transport_clean,omitempty"`
-	HTTPStatus     int               `json:"http_status,omitempty"`
-	Diagnostics    []QueryDiagnostic `json:"diagnostics"`
-	Error          string            `json:"error,omitempty"`
-}
-
-// MetaFromError fills the failure part of a meta from an error: the HTTP status, Forward's completion type and its diagnostics (never nil, so a consumer can test the list's length).
-func MetaFromError(m *NQEMeta, err error) {
-	if err == nil {
-		return
-	}
-	m.Error = err.Error()
-	var er *forward.ErrorResponse
-	if errors.As(err, &er) {
-		if er.Response != nil {
-			m.HTTPStatus = er.Response.StatusCode
-		}
-		m.CompletionType = er.CompletionType
-	}
-	if d, _, ok := QueryErrors(err); ok {
-		m.Diagnostics = d
-	}
-}
 
 // RunNQEAsync runs a query through Forward's asynchronous execution API, waits for it and reads every row (up to maxRows). It returns the execution key,
 // outcome and Forward's own execution time with the rows. timeout bounds the wait (0 means 10 minutes).
@@ -87,7 +44,7 @@ func (s *Session) startAndWait(ctx context.Context, networkID string, r NQERun, 
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	submitted := time.Now()
-	ex, _, err := s.Client.NQE.Start(ctx, networkID, r.SnapshotID, forward.NQEExecutionRequest{Query: r.Query, QueryID: r.QueryID, CommitID: r.CommitID, Parameters: r.Parameters})
+	ex, _, err := s.Client.NQE.Start(ctx, networkID, r.SnapshotID, ports.NQEExecutionRequest{Query: r.Query, QueryID: r.QueryID, CommitID: r.CommitID, Parameters: r.Parameters})
 	if err != nil {
 		MetaFromError(&meta, err)
 		return ctx, cancel, meta, err
@@ -144,13 +101,13 @@ func (s *Session) startAndWait(ctx context.Context, networkID string, r NQERun, 
 
 // runNQEPageAsync reads one page of a query through the asynchronous execution API. RunNQE falls back to it when the synchronous call is cut off by the HTTP timeout: the
 // query then runs (or, if the first attempt finished meanwhile, is served from Forward's cache) without holding one request open.
-func (s *Session) runNQEPageAsync(ctx context.Context, networkID string, r NQERun, limit int) ([]forward.NQERecord, int64, error) {
+func (s *Session) runNQEPageAsync(ctx context.Context, networkID string, r NQERun, limit int) ([]ports.NQERecord, int64, error) {
 	items, total, _, err := s.runNQEPageAsyncMeta(ctx, networkID, r, limit, s.NQEWait)
 	return items, total, err
 }
 
 // runNQEPageAsyncMeta is runNQEPageAsync that also returns the execution's meta (key, outcome, Forward's execution time).
-func (s *Session) runNQEPageAsyncMeta(ctx context.Context, networkID string, r NQERun, limit int, timeout time.Duration) ([]forward.NQERecord, int64, NQEMeta, error) {
+func (s *Session) runNQEPageAsyncMeta(ctx context.Context, networkID string, r NQERun, limit int, timeout time.Duration) ([]ports.NQERecord, int64, NQEMeta, error) {
 	ctx, cancel, meta, err := s.startAndWait(ctx, networkID, r, timeout)
 	if cancel != nil {
 		defer cancel()
@@ -159,7 +116,7 @@ func (s *Session) runNQEPageAsyncMeta(ctx context.Context, networkID string, r N
 		return nil, 0, meta, err
 	}
 	lim, off := int32(limit), int32(r.Offset)
-	page, _, err := s.Client.NQE.Result(ctx, networkID, meta.ExecutionKey, forward.NQEResultOptions{Limit: &lim, Offset: &off})
+	page, _, err := s.Client.NQE.Result(ctx, networkID, meta.ExecutionKey, ports.NQEResultOptions{Limit: &lim, Offset: &off})
 	if err != nil {
 		MetaFromError(&meta, err)
 		return nil, 0, meta, err
@@ -206,7 +163,7 @@ func (s *Session) readExecution(ctx context.Context, networkID string, meta NQEM
 	var total int64
 	for len(rows) < maxRows {
 		lim, off := int32(min(maxNQEPage, maxRows-len(rows))), int32(len(rows))
-		page, _, err := s.Client.NQE.Result(ctx, networkID, meta.ExecutionKey, forward.NQEResultOptions{Limit: &lim, Offset: &off})
+		page, _, err := s.Client.NQE.Result(ctx, networkID, meta.ExecutionKey, ports.NQEResultOptions{Limit: &lim, Offset: &off})
 		if err != nil {
 			MetaFromError(&meta, err)
 			return rows, total, meta, err
@@ -219,3 +176,9 @@ func (s *Session) readExecution(ctx context.Context, networkID string, meta NQEM
 	}
 	return rows, total, meta, nil
 }
+
+// NQEMeta is modelport.NQEMeta.
+type NQEMeta = modelport.NQEMeta
+
+// MetaFromError is session.MetaFromError.
+func MetaFromError(m *NQEMeta, err error) { session.MetaFromError(m, err) }

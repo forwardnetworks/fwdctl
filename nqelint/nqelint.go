@@ -5,6 +5,8 @@ package nqelint
 import (
 	"errors"
 	"io"
+
+	"github.com/forwardnetworks/fwdctl/nqeport"
 )
 
 // ErrNotInThisBuild is what the authoring features answer in a build from the public source.
@@ -90,6 +92,9 @@ func Lint(src string) []Diagnostic {
 // LintWith is Lint.
 func LintWith(src string, _ ModuleSource) []Diagnostic { return Lint(src) }
 
+// DeprecationNotes is empty in this build: Lint finds no deprecated construct here (its one warning says the tools are absent).
+func DeprecationNotes([]Diagnostic) []string { return nil }
+
 // ModuleSig is an imported module's signature (not available here).
 type ModuleSig struct{}
 
@@ -106,8 +111,8 @@ func (none) Module(string) (*ModuleSig, error) { return nil, ErrNotInThisBuild }
 var Modules ModuleSource = none{}
 
 // Dir and LibraryDir read modules from a directory (not available here).
-func Dir(string) ModuleSource        { return none{} }
-func LibraryDir(string) ModuleSource { return none{} }
+func Dir(nqeport.Files, string) ModuleSource        { return none{} }
+func LibraryDir(nqeport.Files, string) ModuleSource { return none{} }
 
 // Format is not available in this build.
 func Format(string) (string, error) { return "", ErrNotInThisBuild }
@@ -118,6 +123,7 @@ func ServeLSP(io.Reader, io.Writer) error { return ErrNotInThisBuild }
 // LSPOptions tunes the language server (it does not run in this build).
 type LSPOptions struct {
 	FeaturesFixed bool
+	Files         nqeport.Files
 	Log           func(string)
 }
 
@@ -125,7 +131,7 @@ type LSPOptions struct {
 func ServeLSPWith(io.Reader, io.Writer, LSPOptions) error { return ErrNotInThisBuild }
 
 // ProjectFeatures names no features in this build (it has no data model to gate).
-func ProjectFeatures(string) ([]string, string) { return nil, "" }
+func ProjectFeatures(nqeport.Files, string) ([]string, string) { return nil, "" }
 
 // CompletionItem is one editor completion.
 type CompletionItem struct {

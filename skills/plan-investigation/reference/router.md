@@ -19,6 +19,7 @@ The symptom table of `plan-investigation`: a question or symptom on the left, th
 | "Are we compliant", does the network comply with a rule, "does anything violate X" | `check-network-compliance` |
 | "What version is this", "which features does this Forward have", is a feature or preview flag enabled, what value a property has, which security or audit features (CIS findings, the CVE scanner, advanced reachability, threat exposure, device services) are switched off and what evidence that costs | `inspect-environment` (the feature rows with `topic: security`); turning one on is `edit-org-property` (dry run first) |
 | "Which snapshot should I use", "is this snapshot complete", "which are predictions" | `inspect-snapshots` |
+| Wait until a snapshot is processed, wait for advanced reachability to finish, watch a snapshot until processing finishes, "is the reprocess done yet", poll a snapshot or a prediction until it is done | `inspect-snapshots` with `snapshot_id` (where it stands now), then `fwdctl wait snapshot` (`--advanced-reachability`, `--follow`, `--timeout`) to wait in one command instead of a polling loop |
 | "Is anything unhealthy now", CPU, memory, utilization, errors, packet loss | `inspect-performance` |
 | Forward seems slow or wedged, "what jobs are running", a query or execution that never returns, "is anything stuck" | `inspect-jobs` |
 | Cancel a stuck or wedged backend job instead of restarting a worker | `edit-jobs` (dry run first) |
@@ -39,14 +40,14 @@ The symptom table of `plan-investigation`: a question or symptom on the left, th
 | Which routers, switches and firewalls have no syslog, TACACS+, DNS or NTP server configured, do they all use the same NTP or logging servers | `inspect-inventory` (kind `services`; needs NQE_DEVICE_SERVICES, see `inspect-environment`) |
 | Which firewall rules are too permissive, allow any source or any destination, any-any firewall rules | `check-network-compliance` (view `permissive_rules`; reference `permissive-rules.md`; PAN-OS rules) |
 | Which firewall rules are shadowed, redundant or never take effect, firewall rules that can be removed or reordered | `check-network-compliance` (view `shadowed_rules`; reference `shadowed-rules.md`) |
-| "What does this change set do", "is it ready" | `verify-change` with `view: describe` |
+| "What does this change set do", "what does it edit", "is it ready", "has it been predicted" | `verify-change` with `view: describe` |
 | Show a Predict change set's saved versions, notes and history, the config a version holds, what a prediction affected, which commands Predict accepts for an OS, a change set's firewall objects, BGP advertisement diffs or NQE checks; commit or copy a change set | `verify-change` views `history`, `config`, `affected`; changes with `edit-change-set` lifecycle |
 | Label a snapshot | `edit-snapshot` (action note) (dry run first) |
 | Add a policy check, turn an authored query into a check, or switch a check off | `edit-checks` (dry run first) |
 | Open, raise, link, unlink or close a ServiceNow incident ticket | `edit-checks` (dry run first; list them with `check-network-compliance` view incidents) |
 | Raise a ServiceNow change request (CHG ticket) for a Predict change set, attach a report to it | `edit-change-set` lifecycle raise_change_request (dry run first; read with `verify-change` view history) |
 | Create, change or remove an alias (a named group a check refers to) | `edit-alias` (dry run first) |
-| "What if we made this change": stage or build a change set from CLI lines or BGP advertisements the caller supplies, and predict it | `edit-change-set` (dry run first), then `verify-change` (`view: describe`, then the default view) |
+| "What if we made this change": stage or build a change set from CLI lines, firewall rules or BGP advertisements the caller supplies, and predict it; add, replace, move or remove a firewall rule | `edit-change-set` (dry run first), then `verify-change` (`view: describe`, then the default view) |
 | Which collection settings differ from Forward's defaults (timeouts, retries, concurrency, rates), what is temporary, a collector's concurrency against its maximum, the effective collection settings | `inspect-platform` area `collection_settings` view `effective` |
 | Upload device performance stats to Forward from another telemetry source, turn Forward's own SNMP performance polling off | `edit-platform` (area `performance`, action `disable` first, then `upload`) |
 | Put a collection setting back to Forward's default (retry delay, per-device SNMP concurrency, a timeout), restore the default, clear a setting | `edit-platform` area `collection_settings` (`restore_default`, dry run first) |
@@ -81,6 +82,7 @@ The symptom table of `plan-investigation`: a question or symptom on the left, th
 | Is there already a saved NQE query for a question | `find-nqe-query` (`question`) |
 | Browse the NQE library: list its top-level folders or directories and the queries in one | `find-nqe-query` (`list: true`, no question) |
 | Which saved NQE queries read a field or use a pattern (what breaks when a field changes); every query under a library directory with its intent; queries with no intent, or whose intent carries a category | `find-nqe-query` (`source_matches`; `recursive`, `intent`) |
+| Is this public address or prefix advertised to the internet; which prefixes do we announce to our ISPs or transit providers, across all internet BGP sessions | `inspect-edge` (`view: internet_advertised`, `advertised.addresses`) |
 | Which internal devices are good sources to trace from; choose a source that is not blackholed before tracing to an external or synthetic destination | `inspect-edge` (`view: trace_sources`, `target_ip`) |
 | Keep public space the network routes internally off the internet node (its excluded subnets) | `edit-internet-exclusions` (dry run first) |
 | Drive a synthetic node (internet, intranet, L3 VPN, L2 VPN, adjacent network) from a saved NQE query, or take it off | `edit-synthetic-query` (dry run first) |

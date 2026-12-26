@@ -9,10 +9,11 @@ import (
 	"strings"
 	"time"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/modelport"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // ServiceNow incidents of a snapshot's checks: check-network-compliance view incidents (read) and edit-checks actions raise_incident,
@@ -23,7 +24,7 @@ const checkIncidentsLimit = "ServiceNow check incidents: Preview routes, read fr
 	"every call goes through the deployment's outbound connections to the org's ServiceNow (inspect-platform area integrations). Forward sends only each link's check id, number, state and when the state last changed"
 
 // allCheckTypes are the check types the incident list is asked for, spelled as Forward parses them.
-var allCheckTypes = []string{forward.CheckTypeIsolation, forward.CheckTypeReachability, forward.CheckTypeExists, forward.CheckTypeQueryString, forward.CheckTypePredefined, forward.CheckTypeNetworkQuery}
+var allCheckTypes = []string{domain.CheckTypeIsolation, domain.CheckTypeReachability, domain.CheckTypeExists, domain.CheckTypeQueryString, domain.CheckTypePredefined, domain.CheckTypeNetworkQuery}
 
 const maxIncidentReads = 10
 
@@ -34,13 +35,13 @@ func msTime(ms int64) any {
 	return time.UnixMilli(ms).UTC().Format(time.RFC3339)
 }
 
-func incidentLinkRow(l forward.ServiceNowIncidentLink) map[string]any {
+func incidentLinkRow(l domain.ServiceNowIncidentLink) map[string]any {
 	return map[string]any{"check_id": string(l.CheckID), "number": l.Number, "state": firstNonEmpty(l.State, "(not reported)"), "state_last_updated": msTime(l.StateLastUpdated)}
 }
 
 // checkIncidents is check-network-compliance view incidents: the incidents linked to the snapshot's active checks; with check_id, that
 // check's incidents read from ServiceNow (URL, impact, urgency) with Forward's update history.
-func checkIncidents(ctx context.Context, s *fwd.Session, raw json.RawMessage) (result.Result, error) {
+func checkIncidents(ctx context.Context, s session.Session, raw json.RawMessage) (result.Result, error) {
 	var in inspectChecksInput
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return result.Result{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
@@ -57,17 +58,17 @@ func checkIncidents(ctx context.Context, s *fwd.Session, raw json.RawMessage) (r
 		return result.NewUnknown(inspectChecksName, "The network has no processed snapshot to read check incidents from", cx,
 			[]string{"no processed snapshot: incidents are listed per snapshot's checks"}, result.Options{NextActions: []string{"inspect-snapshots"}})
 	}
-	cx = fwd.Context(in.NetworkID, sn)
+	cx = modelport.SnapshotContext(in.NetworkID, sn)
 	sid := string(sn.ID)
 	limits := []string{checkIncidentsLimit}
 	if cx.State == "predicted" {
 		limits = append(limits, "this is a predicted snapshot: Forward serves check incidents on one only when the org property PREDICT_UNSANDBOXED is on, so treat a refusal or an empty list here as unsupported, not as none")
 	}
-	if _, configured, _, e := s.Client.Integrations.GetServiceNow(ctx); e == nil && !configured {
+	if _, configured, _, e := s.API().Integrations.GetServiceNow(ctx); e == nil && !configured {
 		return result.NewUnknown(inspectChecksName, "This organization has no ServiceNow integration, so no check has an incident", cx,
 			append(limits, "set one up with edit-platform area integrations name servicenow"), result.Options{NextActions: []string{"inspect-platform", "edit-platform"}})
 	}
-	links, _, err := s.Client.Integrations.ListCheckIncidents(ctx, sid, allCheckTypes)
+	links, _, err := s.API().Integrations.ListCheckIncidents(ctx, sid, allCheckTypes)
 	if err != nil {
 		if r, ok := denialResult(inspectChecksName, err, cx, "listing the checks' ServiceNow incidents"); ok {
 			return r, nil
@@ -86,7 +87,7 @@ func checkIncidents(ctx context.Context, s *fwd.Session, raw json.RawMessage) (r
 	})
 	scope := fmt.Sprintf("the active checks of snapshot %s", sid)
 	if in.CheckID != "" {
-		if _, e := s.CheckDetail(ctx, sid, in.CheckID); fwd.NotFound(e) {
+		if _, e := s.CheckDetail(ctx, sid, in.CheckID); session.NotFound(e) {
 			return result.NewUnknown(inspectChecksName, fmt.Sprintf("Snapshot %s has no check %s", sid, in.CheckID), cx,
 				[]string{"no such check on this snapshot (ids are matched exactly); view read lists the checks"}, result.Options{NextActions: []string{"check-network-compliance"}})
 		} else if e != nil {
@@ -111,7 +112,7 @@ func checkIncidents(ctx context.Context, s *fwd.Session, raw json.RawMessage) (r
 				continue
 			}
 			n := fmt.Sprint(row["number"])
-			if inc, _, e := s.Client.Integrations.GetServiceNowIncident(ctx, n); e == nil && inc != nil {
+			if inc, _, e := s.API().Integrations.GetServiceNowIncident(ctx, n); e == nil && inc != nil {
 				row["sys_id"], row["summary"], row["impact"], row["urgency"], row["url"] = inc.SysID, inc.Summary, inc.Impact, inc.Urgency, inc.URL
 				if inc.State != "" {
 					row["state_in_servicenow"] = inc.State
@@ -120,7 +121,7 @@ func checkIncidents(ctx context.Context, s *fwd.Session, raw json.RawMessage) (r
 				failed++
 				row["servicenow_error"] = e.Error()
 			}
-			if h, _, e := s.Client.Integrations.CheckIncidentUpdateHistory(ctx, sid, in.CheckID, n); e == nil {
+			if h, _, e := s.API().Integrations.CheckIncidentUpdateHistory(ctx, sid, in.CheckID, n); e == nil {
 				ups := make([]map[string]any, 0, len(h))
 				for _, u := range h {
 					ups = append(ups, map[string]any{"snapshot_created": msTime(u.SnapshotCreationTime), "total_failures": u.TotalFailures})
@@ -151,8 +152,8 @@ func checkIncidents(ctx context.Context, s *fwd.Session, raw json.RawMessage) (r
 }
 
 // incidentLevels maps the levels edit-checks takes to ServiceNow's numbers.
-var incidentLevels = map[string]string{"HIGH": forward.ServiceNowIncidentLevelHigh, "MEDIUM": forward.ServiceNowIncidentLevelMedium, "LOW": forward.ServiceNowIncidentLevelLow,
-	"1": forward.ServiceNowIncidentLevelHigh, "2": forward.ServiceNowIncidentLevelMedium, "3": forward.ServiceNowIncidentLevelLow}
+var incidentLevels = map[string]string{"HIGH": domain.ServiceNowIncidentLevelHigh, "MEDIUM": domain.ServiceNowIncidentLevelMedium, "LOW": domain.ServiceNowIncidentLevelLow,
+	"1": domain.ServiceNowIncidentLevelHigh, "2": domain.ServiceNowIncidentLevelMedium, "3": domain.ServiceNowIncidentLevelLow}
 
 type checkIncidentInput struct {
 	Number  string `json:"number"`
@@ -190,7 +191,7 @@ func validateIncidentAction(in manageChecksInput) error {
 
 // incidentAction runs one of the incident writes on a check of snapshot sn. Each is a dry run unless apply; raise and close change the
 // customer's ServiceNow and need confirm (raise: the check id; close: the incident number).
-func incidentAction(ctx context.Context, s *fwd.Session, in manageChecksInput, sn *forward.Snapshot, cx result.Context) (result.Result, error) {
+func incidentAction(ctx context.Context, s session.Session, in manageChecksInput, sn *domain.Snapshot, cx result.Context) (result.Result, error) {
 	sid := string(sn.ID)
 	inc := in.Incident
 	limits := []string{checkIncidentsLimit}
@@ -205,7 +206,7 @@ func incidentAction(ctx context.Context, s *fwd.Session, in manageChecksInput, s
 		return []result.Evidence{result.NewEvidence(result.EvPolicy, "manageCheckIncidents", cx.SnapshotID, d, "")}
 	}
 	linked := func() ([]map[string]any, error) {
-		links, _, err := s.Client.Integrations.ListCheckIncidents(ctx, sid, allCheckTypes)
+		links, _, err := s.API().Integrations.ListCheckIncidents(ctx, sid, allCheckTypes)
 		if err != nil {
 			return nil, err
 		}
@@ -226,10 +227,10 @@ func incidentAction(ctx context.Context, s *fwd.Session, in manageChecksInput, s
 		return false
 	}
 	before := map[string]any{}
-	var check *forward.CheckDetail
+	var check *domain.CheckDetail
 	if in.CheckID != "" {
 		d, err := s.CheckDetail(ctx, sid, in.CheckID)
-		if fwd.NotFound(err) {
+		if session.NotFound(err) {
 			return result.NewUnknown(manageChecksName, fmt.Sprintf("Snapshot %s has no check %s; nothing was changed", sid, in.CheckID), cx,
 				[]string{"no such check on this snapshot (ids are matched exactly)"}, result.Options{NextActions: []string{"check-network-compliance"}})
 		}
@@ -271,13 +272,13 @@ func incidentAction(ctx context.Context, s *fwd.Session, in manageChecksInput, s
 				}
 			}
 		}
-		input := forward.ServiceNowIncidentInput{Summary: strings.TrimSpace(inc.Summary), Details: strings.TrimSpace(inc.Details), Impact: inc.Impact, Urgency: inc.Urgency}
+		input := domain.ServiceNowIncidentInput{Summary: strings.TrimSpace(inc.Summary), Details: strings.TrimSpace(inc.Details), Impact: inc.Impact, Urgency: inc.Urgency}
 		ch.Action, verb, confirmWith = "raise_servicenow_incident", "raise a ServiceNow incident for", in.CheckID
 		ch.Target += ", ServiceNow"
 		ch.After = map[string]any{"summary": input.Summary, "details": input.Details, "impact": input.Impact, "urgency": input.Urgency}
 		ch.Undo = "close it (action close_incident with its number) or cancel it in ServiceNow; unlink_incident removes only Forward's link"
 		do = func() (any, error) {
-			l, _, e := s.Client.Integrations.AddCheckIncident(ctx, sid, in.CheckID, input)
+			l, _, e := s.API().Integrations.AddCheckIncident(ctx, sid, in.CheckID, input)
 			if e != nil {
 				return nil, fmt.Errorf("%w; Forward may have created the incident in ServiceNow before failing: list them with check-network-compliance view incidents before retrying", e)
 			}
@@ -295,7 +296,7 @@ func incidentAction(ctx context.Context, s *fwd.Session, in manageChecksInput, s
 		ch.After = map[string]any{"incident": inc.Number}
 		ch.Undo = fmt.Sprintf("action unlink_incident with check_id %s and incident.number %s", in.CheckID, inc.Number)
 		do = func() (any, error) {
-			l, _, e := s.Client.Integrations.LinkCheckIncident(ctx, sid, in.CheckID, inc.Number)
+			l, _, e := s.API().Integrations.LinkCheckIncident(ctx, sid, in.CheckID, inc.Number)
 			if e != nil || l == nil {
 				return nil, e
 			}
@@ -310,7 +311,7 @@ func incidentAction(ctx context.Context, s *fwd.Session, in manageChecksInput, s
 		ch.After = map[string]any{"incident": inc.Number, "linked": false}
 		ch.Undo = fmt.Sprintf("action link_incident with check_id %s and incident.number %s; the incident itself stays in ServiceNow", in.CheckID, inc.Number)
 		do = func() (any, error) {
-			_, e := s.Client.Integrations.UnlinkCheckIncident(ctx, sid, in.CheckID, inc.Number)
+			_, e := s.API().Integrations.UnlinkCheckIncident(ctx, sid, in.CheckID, inc.Number)
 			return nil, e
 		}
 	case "close_incident":
@@ -325,7 +326,7 @@ func incidentAction(ctx context.Context, s *fwd.Session, in manageChecksInput, s
 			limits = append(limits, "the check links could not be read, so whether the incident is still linked (Forward then refuses to close it) is not known")
 		}
 		ch.Target = "ServiceNow incident " + inc.Number
-		if cur, _, e := s.Client.Integrations.GetServiceNowIncident(ctx, inc.Number); e == nil && cur != nil {
+		if cur, _, e := s.API().Integrations.GetServiceNowIncident(ctx, inc.Number); e == nil && cur != nil {
 			before["incident"] = map[string]any{"number": cur.Number, "state": cur.State, "summary": cur.Summary, "url": cur.URL}
 			if strings.EqualFold(cur.State, "closed") {
 				return result.Build(manageChecksName, result.OK, fmt.Sprintf("Incident %s is already closed; nothing to change", inc.Number), result.Deterministic, cx,
@@ -338,10 +339,10 @@ func incidentAction(ctx context.Context, s *fwd.Session, in manageChecksInput, s
 		ch.After = map[string]any{"state": "Closed"}
 		ch.Undo = "none from Forward or here: reopen it in ServiceNow"
 		do = func() (any, error) {
-			if _, e := s.Client.Integrations.CloseServiceNowIncident(ctx, inc.Number); e != nil {
+			if _, e := s.API().Integrations.CloseServiceNowIncident(ctx, inc.Number); e != nil {
 				return nil, e
 			}
-			if cur, _, e := s.Client.Integrations.GetServiceNowIncident(ctx, inc.Number); e == nil && cur != nil {
+			if cur, _, e := s.API().Integrations.GetServiceNowIncident(ctx, inc.Number); e == nil && cur != nil {
 				return map[string]any{"number": cur.Number, "state": cur.State}, nil
 			} else if e != nil {
 				return map[string]any{"number": inc.Number, "state": "unknown: could not be read back (" + e.Error() + ")"}, nil
@@ -353,7 +354,7 @@ func incidentAction(ctx context.Context, s *fwd.Session, in manageChecksInput, s
 		ch.Action, verb, ch.Reversible = "refresh_servicenow_incidents", "re-read from ServiceNow the state of every incident linked to the checks of", true
 		ch.Undo = "nothing to undo: Forward re-reads each incident's state; ServiceNow is not changed"
 		do = func() (any, error) {
-			_, e := s.Client.Integrations.RefreshCheckIncidents(ctx, sid)
+			_, e := s.API().Integrations.RefreshCheckIncidents(ctx, sid)
 			return nil, e
 		}
 	}
@@ -371,7 +372,7 @@ func incidentAction(ctx context.Context, s *fwd.Session, in manageChecksInput, s
 	}
 	got, err := do()
 	if err != nil {
-		if errors.Is(err, forward.ErrServiceNowInstanceAsleep) || strings.Contains(strings.ToLower(err.Error()), "hibernating") {
+		if errors.Is(err, domain.ErrServiceNowInstanceAsleep) || strings.Contains(strings.ToLower(err.Error()), "hibernating") {
 			// seen live (26.10.6, a ServiceNow developer instance): Forward answers 409 "ServiceNow instance is hibernating"; the stored credential is not the problem
 			return result.Result{}, fmt.Errorf("%s failed: %w. The ServiceNow instance is asleep (a developer instance hibernates when idle): wake it in ServiceNow (for a developer instance, sign in at developer.servicenow.com and wake it), then run this again; the stored credential is not the cause", in.Action, err)
 		}

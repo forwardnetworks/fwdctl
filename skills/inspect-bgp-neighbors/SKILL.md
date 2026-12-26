@@ -35,7 +35,7 @@ Read before relying on a result (printed by `fwdctl run inspect-bgp-neighbors --
 
 ## Evidence
 
-One `nqe` item: `total`, `unmodelled_peers`, `by_state`, `by_peer_as`, `offset` and `neighbors` (each: `device`, `vrf`, `peer`, `peer_as`, `local_as`, `state`, `description`, `peer_device`, `advertised_prefixes`, `received_prefixes`, `adj_rib_out_routes`, `adj_rib_out_distinct_prefixes`, `adj_rib_out_other_vrfs_routes`) and `snapshot_id`.
+One `nqe` item: `total`, `unmodelled_peers`, `by_state`, `by_peer_as`, `offset` and `neighbors` (each: `device`, `vrf`, `peer`, `peer_as`, `local_as`, `state`, `description`, `peer_device`, `advertised_prefixes`, `received_prefixes`, `adj_rib_out_routes`, `adj_rib_out_distinct_prefixes`, `adj_rib_out_other_vrfs_routes`, and `advertised_prefixes_disagrees` when the session counter says 0 but the Adj-RIB-Out holds prefixes) and `snapshot_id`.
 
 ## Output
 

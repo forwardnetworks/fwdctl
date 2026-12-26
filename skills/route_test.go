@@ -34,3 +34,24 @@ func TestRouteFindsTheRightSkillOrPlaybook(t *testing.T) {
 		t.Errorf("an unrelated question must match nothing: %+v", got)
 	}
 }
+
+// Two rows of one skill can tie. The answer must not depend on the order the words are added up in: the same question gets the same
+// suggestions every time.
+func TestRouteIsTheSameEveryTime(t *testing.T) {
+	const q = "Which controller-managed setups already exist across all networks and workspaces?"
+	first, err := Route(q, 4)
+	if err != nil || len(first) == 0 {
+		t.Fatalf("%v %v", first, err)
+	}
+	for i := range 300 {
+		got, err := Route(q, 4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for j := range first {
+			if got[j] != first[j] {
+				t.Fatalf("run %d, suggestion %d: %+v, first %+v", i, j, got[j], first[j])
+			}
+		}
+	}
+}

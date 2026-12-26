@@ -6,8 +6,9 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/modelport"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // invEndpointRows reads every network endpoint of a snapshot with its profile and its collection result in that snapshot.
@@ -27,8 +28,8 @@ select {
 
 // inventoryEndpoints is kind endpoints: the snapshot's endpoints rolled up by profile (how many, how many collected, how many not, with the result), the first not-collected endpoints, and how many configured
 // endpoints are switched off. It is one read, so a network with thousands of endpoints needs no paging; `name` limits it to profiles whose name contains the text.
-func inventoryEndpoints(ctx context.Context, s *fwd.Session, in inventoryInput, cx result.Context, limits []string) (result.Result, error) {
-	rows, nqeTotal, truncated, err := s.RunNQEAll(ctx, in.NetworkID, fwd.SnapshotID(cx), invEndpointRows, 20000)
+func inventoryEndpoints(ctx context.Context, s session.Session, in inventoryInput, cx result.Context, limits []string) (result.Result, error) {
+	rows, nqeTotal, truncated, err := s.RunNQEAll(ctx, in.NetworkID, modelport.SnapshotID(cx), invEndpointRows, 20000)
 	if err != nil {
 		return result.Result{}, err
 	}

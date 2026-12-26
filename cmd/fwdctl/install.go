@@ -9,7 +9,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/forwardnetworks/fwdctl/knowledge"
+	"github.com/forwardnetworks/fwdctl/cliport"
 	"github.com/forwardnetworks/fwdctl/skills"
 )
 
@@ -31,6 +31,9 @@ type schemaProp struct {
 	Pattern     string `json:"pattern"`
 	Description string `json:"description"`
 	Default     any    `json:"default"`
+	// Examples are example values; the first is used in the example input when the property has no enumeration (a property whose set of values depends on another
+	// input, so that an enumeration would reject a value the skill itself explains).
+	Examples []any `json:"examples"`
 	// XValues is the one-line meaning of each value of an enum (the schema annotation x-values), shown under the table.
 	XValues map[string]string `json:"x-values"`
 }
@@ -158,7 +161,7 @@ func installClaude(dir string, all []skills.Meta) ([]string, error) {
 		}
 		written = append(written, p)
 		for _, ref := range m.References {
-			if _, sealed := knowledge.AuthoringRef(ref); sealed { // served by the binary, never written beside the skill
+			if _, sealed := cliport.AuthoringRef(ref); sealed { // served by the binary, never written beside the skill
 				continue
 			}
 			text, err := skills.Reference(m.Name, ref)
@@ -269,6 +272,8 @@ func exampleInput(schema json.RawMessage) string {
 		switch {
 		case len(p.Enum) > 0:
 			v = fmt.Sprintf("%q", fmt.Sprint(p.Enum[0]))
+		case len(p.Examples) > 0:
+			v = fmt.Sprintf("%q", fmt.Sprint(p.Examples[0]))
 		case p.Type == "boolean":
 			v = "true"
 		case p.Type == "integer" || p.Type == "number":

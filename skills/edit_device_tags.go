@@ -8,8 +8,9 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/modelport"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const editDeviceTagsName = "edit-device-tags"
@@ -31,7 +32,7 @@ type editDeviceTagsInput struct {
 // editDeviceTags puts existing tags on devices or takes them off. It reads the current membership first, so it changes only the
 // device and tag pairs that differ (an add of a tag a device already has is not repeated, a removal of one it lacks is not sent), the
 // dry run lists exactly those, and the undo is the opposite action on exactly those. It never creates or deletes a tag definition (edit-network does).
-func editDeviceTags(ctx context.Context, s *fwd.Session, raw json.RawMessage) (result.Result, error) {
+func editDeviceTags(ctx context.Context, s session.Session, raw json.RawMessage) (result.Result, error) {
 	var in editDeviceTagsInput
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return result.Result{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
@@ -55,16 +56,19 @@ func editDeviceTags(ctx context.Context, s *fwd.Session, raw json.RawMessage) (r
 		atLimits = append(atLimits, "snapshot_id is staging: the change starts after every existing snapshot, so NQE shows it only in a snapshot collected afterwards")
 	case "":
 		snap, serr := resolveSnapshot(ctx, s, in.NetworkID, "")
-		if serr == nil && fwd.IsReady(snap) {
-			at = fwd.SnapshotID(fwd.Context(in.NetworkID, snap))
-			cx = fwd.Context(in.NetworkID, snap)
+		if serr != nil {
+			return result.Result{}, fmt.Errorf("nothing was changed: the newest processed snapshot could not be read, so where the tags would be written is unknown; give snapshot_id (a snapshot, or \"staging\") or run it again: %w", serr)
+		}
+		if session.IsReady(snap) {
+			at = modelport.SnapshotID(modelport.SnapshotContext(in.NetworkID, snap))
+			cx = modelport.SnapshotContext(in.NetworkID, snap)
 		} else {
 			atLimits = append(atLimits, "no processed snapshot was found, so the change was planned at the staging instant: NQE shows it only in a snapshot collected afterwards")
 		}
 	default:
 		at = strings.TrimSpace(in.SnapshotID)
 		if snap, serr := resolveSnapshot(ctx, s, in.NetworkID, at); serr == nil {
-			cx = fwd.Context(in.NetworkID, snap)
+			cx = modelport.SnapshotContext(in.NetworkID, snap)
 		}
 	}
 	mode := result.ModeDryRun
@@ -257,12 +261,12 @@ func quoteJoin(ss []string) string {
 // snapshot's device.system.physicalName. That value is the raw name the parser recorded, not necessarily the name of a modeled device: it is matched to a device case-insensitively, by the
 // device's name, then by the names it is also known by (system.hostNames, system.otherNames; the candidates that are themselves children of a physical device are dropped, and it resolves only if exactly one is left). A value that matches no device is returned as the raw name with resolved false. It returns nothing
 // when the snapshot or the read is unavailable: the parent is a help, not part of the result.
-func physicalParents(ctx context.Context, s *fwd.Session, networkID string) map[string]physicalParent {
+func physicalParents(ctx context.Context, s session.Session, networkID string) map[string]physicalParent {
 	snap, err := resolveSnapshot(ctx, s, networkID, "")
-	if err != nil || !fwd.IsReady(snap) {
+	if err != nil || !session.IsReady(snap) {
 		return nil
 	}
-	rows, _, _, err := s.RunNQEAll(ctx, networkID, fwd.SnapshotID(fwd.Context(networkID, snap)), physicalParentsQuery, 200000)
+	rows, _, _, err := s.RunNQEAll(ctx, networkID, modelport.SnapshotID(modelport.SnapshotContext(networkID, snap)), physicalParentsQuery, 200000)
 	if err != nil {
 		return nil
 	}

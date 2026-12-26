@@ -7,8 +7,10 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/model"
+	"github.com/forwardnetworks/fwdctl/modelport"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const (
@@ -21,7 +23,7 @@ const (
 // Forward's own diff compares two snapshots of one network, so this reads both result sets and compares them: rows only on one side, and rows with the same key whose other
 // fields differ. key names the columns that identify a row (default: the whole row, so only added and removed); ignore drops columns before comparing (names, ids and other fields
 // that are expected to differ between two networks).
-func compareAcrossNetworks(ctx context.Context, s *fwd.Session, in compareNQEInput) (result.Result, error) {
+func compareAcrossNetworks(ctx context.Context, s session.Session, in compareNQEInput) (result.Result, error) {
 	key := trimAll(in.Key)
 	ignore := map[string]bool{}
 	for _, f := range trimAll(in.Ignore) {
@@ -40,19 +42,19 @@ func compareAcrossNetworks(ctx context.Context, s *fwd.Session, in compareNQEInp
 	if err != nil {
 		return result.Result{}, err
 	}
-	cx := fwd.Context(in.AfterNetworkID, b)
-	if a == nil || b == nil || !fwd.IsReady(a) || !fwd.IsReady(b) {
+	cx := modelport.SnapshotContext(in.AfterNetworkID, b)
+	if a == nil || b == nil || !session.IsReady(a) || !session.IsReady(b) {
 		return result.NewUnknown(compareNQEName, "Both snapshots must exist and be processed to compare them", cx,
-			[]string{fmt.Sprintf("snapshot %s of network %s is %s, snapshot %s of network %s is %s; nothing was compared", in.BeforeSnapshotID, in.NetworkID, fwd.StateOf(a), in.AfterSnapshotID, in.AfterNetworkID, fwd.StateOf(b))},
+			[]string{fmt.Sprintf("snapshot %s of network %s is %s, snapshot %s of network %s is %s; nothing was compared", in.BeforeSnapshotID, in.NetworkID, session.StateOf(a), in.AfterSnapshotID, in.AfterNetworkID, session.StateOf(b))},
 			result.Options{NextActions: []string{"inspect-snapshots"}})
 	}
 	read := func(network, snap string) ([]map[string]any, bool, error) {
-		rows, _, trunc, err := s.RunNQEAllWith(ctx, network, fwd.NQERun{QueryID: in.QueryID, CommitID: in.CommitID, SnapshotID: snap}, maxCrossRows)
+		rows, _, trunc, err := s.RunNQEAllWith(ctx, network, model.NQERun{QueryID: in.QueryID, CommitID: in.CommitID, SnapshotID: snap}, maxCrossRows)
 		return rows, trunc, err
 	}
 	rowsA, truncA, err := read(in.NetworkID, in.BeforeSnapshotID)
 	if err != nil {
-		if fwd.NotFound(err) {
+		if session.NotFound(err) {
 			return result.NewUnknown(compareNQEName, fmt.Sprintf("Forward has no committed query %q to compare", in.QueryID), cx,
 				[]string{"only queries committed to the NQE library can be compared; use find-nqe-query to get an id"}, result.Options{NextActions: []string{"find-nqe-query"}})
 		}
@@ -179,7 +181,7 @@ func compareAcrossNetworks(ctx context.Context, s *fwd.Session, in compareNQEInp
 	finding += fmt.Sprintf("; %d rows in A, %d in B", len(rowsA), len(rowsB))
 	st := result.OK
 	return result.Build(compareNQEName, st, finding, result.Deterministic, cx, result.Options{Limits: limits, Omitted: omitted, NextActions: []string{"inspect-inventory", "validate-nqe-query"},
-		Evidence: []result.Evidence{result.NewEvidence(result.EvNQE, "nqeCrossNetworkDiff", fwd.SnapshotIDPtr(b), detail, finding)}})
+		Evidence: []result.Evidence{result.NewEvidence(result.EvNQE, "nqeCrossNetworkDiff", session.SnapshotIDPtr(b), detail, finding)}})
 }
 
 func trimAll(in []string) []string {

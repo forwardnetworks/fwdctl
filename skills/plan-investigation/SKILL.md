@@ -72,6 +72,8 @@ Every skill answers `ok`, `failed`, `unknown` or `error`. `unknown` means the da
 empty result, an unprocessed or predicted snapshot, an incomplete comparison. It is never a pass. Read the
 `limits` before you rely on a result, and say what was not measured.
 
+To point a person at the Forward UI, use the result's `links`; never build a URL. A link with `basis: "source"` was read from Forward's UI source and has not been opened on a live Forward: if it opens the wrong page, say where the object is in the UI. `limits` says which kinds have no confirmed route, when a route lacks an id (it says what gives it: an input, or for a saved query a validate-nqe-query run) and when a predicted snapshot withholds one; say where the object is in the UI instead.
+
 ## Out of scope: say so, do not improvise
 
 Forward is a data source for the last collection. It cannot change a device (the `edit-*` skills change only Forward's own data, dry run first), give a timeline finer than the collected snapshots, manage the platform (users, licensing, credentials), check against an external framework that is not a Forward check or an NQE query, forecast, measure application performance, or monitor live. Answer the part that is in scope and state the limit. "Fix" or "troubleshoot" means find the cause, never apply a change. The route-map or prefix-list on a BGP neighbor and configured static routes are only in configuration text (`inspect-device-files`). The full list, the in-scope list and the meaning of ambiguous words ("verify", "write a query", "utilization"): [reference/scope.md](reference/scope.md). Read it when a request touches any of these.

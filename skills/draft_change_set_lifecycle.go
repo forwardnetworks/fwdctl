@@ -3,19 +3,18 @@ package skills
 import (
 	"context"
 	"fmt"
-	"os"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // changeSetLifecycle is edit-change-set on an EXISTING change set (change_set_id with lifecycle): rename or describe it, copy it, delete it, throw away one device's uncommitted edits, or restore an earlier version.
 // Nothing here reaches a device. A dry run reads the change set and says what would change; apply does it; delete needs confirm equal to the change set's id. A predicted snapshot a change set already made is not
 // touched by any of these: it stays when the change set is deleted.
-func changeSetLifecycle(ctx context.Context, s *fwd.Session, in draftChangeSetInput) (result.Result, error) {
+func changeSetLifecycle(ctx context.Context, s session.Session, in draftChangeSetInput) (result.Result, error) {
 	l := in.Lifecycle
 	switch {
 	case l == nil || in.ChangeSetID == "":
@@ -43,7 +42,7 @@ func changeSetLifecycle(ctx context.Context, s *fwd.Session, in draftChangeSetIn
 		}
 	case "commit":
 		switch m := strings.ToUpper(strings.TrimSpace(l.AnalysisMode)); m {
-		case "", forward.AnalysisModeBehavioral, forward.AnalysisModeConfigOnly:
+		case "", domain.AnalysisModeBehavioral, domain.AnalysisModeConfigOnly:
 			l.AnalysisMode = m
 		default:
 			return result.Result{}, fmt.Errorf("%w: lifecycle.analysis_mode is BEHAVIORAL (the default) or CONFIG_ONLY", ErrInvalidInput)
@@ -84,12 +83,12 @@ func changeSetLifecycle(ctx context.Context, s *fwd.Session, in draftChangeSetIn
 		}
 		cr.Impact, cr.Priority = strings.ToUpper(strings.TrimSpace(cr.Impact)), strings.ToUpper(strings.TrimSpace(cr.Priority))
 		switch cr.Impact {
-		case forward.ServiceNowImpactHigh, forward.ServiceNowImpactMedium, forward.ServiceNowImpactLow:
+		case domain.ServiceNowImpactHigh, domain.ServiceNowImpactMedium, domain.ServiceNowImpactLow:
 		default:
 			return result.Result{}, fmt.Errorf("%w: lifecycle.change_request.impact is HIGH, MEDIUM or LOW", ErrInvalidInput)
 		}
 		switch cr.Priority {
-		case "", forward.ServiceNowPriorityCritical, forward.ServiceNowPriorityHigh, forward.ServiceNowPriorityModerate, forward.ServiceNowPriorityLow:
+		case "", domain.ServiceNowPriorityCritical, domain.ServiceNowPriorityHigh, domain.ServiceNowPriorityModerate, domain.ServiceNowPriorityLow:
 		default:
 			return result.Result{}, fmt.Errorf("%w: lifecycle.change_request.priority is CRITICAL, HIGH, MODERATE or LOW (or left out)", ErrInvalidInput)
 		}
@@ -97,14 +96,14 @@ func changeSetLifecycle(ctx context.Context, s *fwd.Session, in draftChangeSetIn
 		if strings.TrimSpace(l.SysID) == "" || strings.TrimSpace(l.Path) == "" {
 			return result.Result{}, fmt.Errorf("%w: attach_to_change_request needs lifecycle.sys_id (verify-change view history lists the change set's requests) and lifecycle.path (a local file)", ErrInvalidInput)
 		}
-		if err := checkAttachmentFile(l.Path); err != nil {
+		if err := checkAttachmentFile(s.Host(), l.Path); err != nil {
 			return result.Result{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
 		}
 	case "download_change_request_attachment":
 		if strings.TrimSpace(l.SysID) == "" || strings.TrimSpace(l.FileSysID) == "" || strings.TrimSpace(l.Path) == "" {
 			return result.Result{}, fmt.Errorf("%w: download_change_request_attachment needs lifecycle.sys_id, lifecycle.file_sys_id (both listed by verify-change view history) and lifecycle.path (a local file that does not exist yet)", ErrInvalidInput)
 		}
-		if _, err := os.Stat(l.Path); err == nil {
+		if _, err := s.Host().Stat(l.Path); err == nil {
 			return result.Result{}, fmt.Errorf("%w: lifecycle.path %s already exists; give a new file", ErrInvalidInput, l.Path)
 		}
 	default:
@@ -118,7 +117,7 @@ func changeSetLifecycle(ctx context.Context, s *fwd.Session, in draftChangeSetIn
 		}
 		return result.Result{}, err
 	}
-	var cs *forward.ChangeSet
+	var cs *domain.ChangeSet
 	for i := range list {
 		if string(list[i].ID) == in.ChangeSetID {
 			cs = &list[i]
@@ -135,7 +134,7 @@ func changeSetLifecycle(ctx context.Context, s *fwd.Session, in draftChangeSetIn
 	var verb string
 	switch op {
 	case "rename":
-		patch := forward.ChangeSetPatch{}
+		patch := domain.ChangeSetPatch{}
 		after := map[string]any{}
 		if n := strings.TrimSpace(l.Name); n != "" {
 			patch.Name, after["name"] = &n, n
@@ -146,16 +145,16 @@ func changeSetLifecycle(ctx context.Context, s *fwd.Session, in draftChangeSetIn
 		ch.Action, ch.After, verb = "update_change_set", after, "rename or describe"
 		ch.Undo = fmt.Sprintf("rename it back to %q (lifecycle rename)", cs.Name)
 		do = func() (any, error) {
-			_, _, e := s.Client.Predict.UpdateChangeSet(ctx, in.NetworkID, id, patch)
+			_, _, e := s.API().Predict.UpdateChangeSet(ctx, in.NetworkID, id, patch)
 			return after, e
 		}
 	case "duplicate":
-		opts := forward.DuplicateChangeSetOptions{TargetName: strings.TrimSpace(l.Name)}
+		opts := domain.DuplicateChangeSetOptions{TargetName: strings.TrimSpace(l.Name)}
 		ch.Action, verb = "duplicate_change_set", "copy"
 		ch.After = map[string]any{"name": firstNonEmpty(opts.TargetName, "(Forward picks the name)"), "base_snapshot_id": string(cs.SnapshotID)}
 		ch.Undo = "delete the copy (lifecycle delete on its id)"
 		do = func() (any, error) {
-			c, _, e := s.Client.Predict.DuplicateChangeSet(ctx, in.NetworkID, id, opts)
+			c, _, e := s.API().Predict.DuplicateChangeSet(ctx, in.NetworkID, id, opts)
 			if c != nil {
 				return map[string]any{"new_change_set_id": string(c.ID), "name": c.Name}, e
 			}
@@ -170,7 +169,7 @@ func changeSetLifecycle(ctx context.Context, s *fwd.Session, in draftChangeSetIn
 		ch.Target += ", device " + l.Device
 		ch.Reversible, ch.Undo = false, "none: uncommitted edits are not kept (a committed version can be restored with restore_commit)"
 		do = func() (any, error) {
-			_, e := s.Client.Predict.DiscardDraftDevice(ctx, in.NetworkID, id, l.Device)
+			_, e := s.API().Predict.DiscardDraftDevice(ctx, in.NetworkID, id, l.Device)
 			return nil, e
 		}
 	case "predict":
@@ -184,7 +183,7 @@ func changeSetLifecycle(ctx context.Context, s *fwd.Session, in draftChangeSetIn
 					known[string(q.ID)] = true
 				}
 			}
-			p, _, e := s.Client.Predict.Run(ctx, in.NetworkID, id, "fwdctl")
+			p, _, e := s.API().Predict.Run(ctx, in.NetworkID, id, "fwdctl")
 			if p == nil {
 				return nil, e
 			}
@@ -211,10 +210,10 @@ func changeSetLifecycle(ctx context.Context, s *fwd.Session, in draftChangeSetIn
 		}
 		do = func() (any, error) {
 			if l.AnalysisMode == "" {
-				_, e := s.Client.Predict.Commit(ctx, in.NetworkID, id, strings.TrimSpace(l.Note))
+				_, e := s.API().Predict.Commit(ctx, in.NetworkID, id, strings.TrimSpace(l.Note))
 				return nil, e
 			}
-			m, _, e := s.Client.Predict.CommitWithOptions(ctx, in.NetworkID, id, forward.CommitOptions{Note: strings.TrimSpace(l.Note), AnalysisMode: l.AnalysisMode})
+			m, _, e := s.API().Predict.CommitWithOptions(ctx, in.NetworkID, id, domain.CommitOptions{Note: strings.TrimSpace(l.Note), AnalysisMode: l.AnalysisMode})
 			return m, e
 		}
 	case "edit_commit_note":
@@ -222,14 +221,14 @@ func changeSetLifecycle(ctx context.Context, s *fwd.Session, in draftChangeSetIn
 		ch.After = map[string]any{"commit_id": l.CommitID, "note": strings.TrimSpace(l.Note)}
 		ch.Undo = "edit the note again; the old note is not kept by Forward, so it is not in this result unless you read it first (verify-change view history)"
 		do = func() (any, error) {
-			m, _, e := s.Client.Predict.EditCommitNote(ctx, in.NetworkID, id, l.CommitID, strings.TrimSpace(l.Note))
+			m, _, e := s.API().Predict.EditCommitNote(ctx, in.NetworkID, id, l.CommitID, strings.TrimSpace(l.Note))
 			return m, e
 		}
 	case "delete_commit":
 		ch.Action, verb, ch.Reversible = "delete_commit", "delete version "+l.CommitID+" of", false
 		ch.Undo = "none: the version is gone (restore_commit_as_new on another version keeps a copy before deleting)"
 		do = func() (any, error) {
-			_, e := s.Client.Predict.DeleteCommit(ctx, in.NetworkID, id, l.CommitID)
+			_, e := s.API().Predict.DeleteCommit(ctx, in.NetworkID, id, l.CommitID)
 			return nil, e
 		}
 	case "restore_commit_as_new":
@@ -237,32 +236,32 @@ func changeSetLifecycle(ctx context.Context, s *fwd.Session, in draftChangeSetIn
 		ch.After = map[string]any{"commit_id": l.CommitID, "new_name": firstNonEmpty(strings.TrimSpace(l.Name), "(Forward picks the name)"), "base_snapshot_id": firstNonEmpty(l.BaseSnapshotID, string(cs.SnapshotID))}
 		ch.Undo = "delete the new change set (lifecycle delete on its id)"
 		do = func() (any, error) {
-			c, _, e := s.Client.Predict.RestoreCommitAsNew(ctx, in.NetworkID, id, l.CommitID, strings.TrimSpace(l.Name), l.BaseSnapshotID)
+			c, _, e := s.API().Predict.RestoreCommitAsNew(ctx, in.NetworkID, id, l.CommitID, strings.TrimSpace(l.Name), l.BaseSnapshotID)
 			if c != nil {
 				return map[string]any{"new_change_set_id": string(c.ID), "name": c.Name}, e
 			}
 			return nil, e
 		}
 	case "duplicate_to_network":
-		opts := forward.DuplicateChangeSetOptions{TargetName: strings.TrimSpace(l.Name), TargetBaseSnapshotID: l.BaseSnapshotID}
+		opts := domain.DuplicateChangeSetOptions{TargetName: strings.TrimSpace(l.Name), TargetBaseSnapshotID: l.BaseSnapshotID}
 		ch.Action, verb = "duplicate_change_set_to_network", "copy to network "+l.TargetNetworkID+" the change set"
 		ch.After = map[string]any{"target_network_id": l.TargetNetworkID, "name": firstNonEmpty(opts.TargetName, "(Forward picks the name)"), "base_snapshot_id": firstNonEmpty(opts.TargetBaseSnapshotID, "(the target network's latest)")}
 		ch.Undo = "delete the copy in the target network (lifecycle delete there, on its id)"
 		do = func() (any, error) {
-			c, _, e := s.Client.Predict.DuplicateChangeSetToNetwork(ctx, in.NetworkID, id, l.TargetNetworkID, opts)
+			c, _, e := s.API().Predict.DuplicateChangeSetToNetwork(ctx, in.NetworkID, id, l.TargetNetworkID, opts)
 			if c != nil {
 				return map[string]any{"new_change_set_id": string(c.ID), "network_id": l.TargetNetworkID, "name": c.Name}, e
 			}
 			return nil, e
 		}
 	case "add_tags", "remove_tags", "clear_tags":
-		act := map[string]forward.ChangeSetTagAction{"add_tags": forward.ChangeSetTagsAdd, "remove_tags": forward.ChangeSetTagsRemove, "clear_tags": forward.ChangeSetTagsRemoveAll}[op]
+		act := map[string]domain.ChangeSetTagAction{"add_tags": domain.ChangeSetTagsAdd, "remove_tags": domain.ChangeSetTagsRemove, "clear_tags": domain.ChangeSetTagsRemoveAll}[op]
 		ch.Action, verb = "tag_change_set", map[string]string{"add_tags": "add tags to", "remove_tags": "remove tags from", "clear_tags": "remove every tag from"}[op]
 		ch.After = map[string]any{"tags_" + strings.TrimSuffix(op, "_tags"): l.Tags}
 		ch.Undo = "the opposite op (add_tags / remove_tags); clear_tags is undone by add_tags with the tags it showed before"
 		before["tags"] = cs.Tags
 		do = func() (any, error) {
-			_, e := s.Client.Predict.PatchChangeSetsTags(ctx, in.NetworkID, []string{id}, act, l.Tags)
+			_, e := s.API().Predict.PatchChangeSetsTags(ctx, in.NetworkID, []string{id}, act, l.Tags)
 			return nil, e
 		}
 	case "move_to_directory":
@@ -270,7 +269,7 @@ func changeSetLifecycle(ctx context.Context, s *fwd.Session, in draftChangeSetIn
 		ch.After = map[string]any{"directory": l.Directory}
 		ch.Undo = "move it back (move_to_directory with its earlier directory, shown by verify-change view history)"
 		do = func() (any, error) {
-			_, e := s.Client.Predict.MoveChangeSetToDirectory(ctx, in.NetworkID, l.Directory, id)
+			_, e := s.API().Predict.MoveChangeSetToDirectory(ctx, in.NetworkID, l.Directory, id)
 			return nil, e
 		}
 	case "prettify":
@@ -278,7 +277,7 @@ func changeSetLifecycle(ctx context.Context, s *fwd.Session, in draftChangeSetIn
 		ch.After = map[string]any{"device": l.Device}
 		ch.Undo = "nothing to undo: the change set is not changed, the reformatted text is only returned"
 		do = func() (any, error) {
-			t, _, e := s.Client.Predict.PrettifyCommands(ctx, in.NetworkID, id, l.Device, l.Commands)
+			t, _, e := s.API().Predict.PrettifyCommands(ctx, in.NetworkID, id, l.Device, l.Commands)
 			return map[string]any{"commands": t}, e
 		}
 	case "export_zip":
@@ -286,16 +285,16 @@ func changeSetLifecycle(ctx context.Context, s *fwd.Session, in draftChangeSetIn
 		ch.After = map[string]any{"path": l.Path}
 		ch.Undo = "delete the file"
 		do = func() (any, error) {
-			f, e := os.OpenFile(l.Path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+			f, e := s.Host().CreateExclusive(l.Path)
 			if e != nil {
 				return nil, e
 			}
-			_, e = s.Client.Predict.ExportChangeSetZip(ctx, in.NetworkID, id, f)
+			_, e = s.API().Predict.ExportChangeSetZip(ctx, in.NetworkID, id, f)
 			if ce := f.Close(); e == nil {
 				e = ce
 			}
 			if e != nil {
-				os.Remove(l.Path)
+				f.Discard()
 			}
 			return map[string]any{"path": l.Path}, e
 		}
@@ -313,7 +312,7 @@ func changeSetLifecycle(ctx context.Context, s *fwd.Session, in draftChangeSetIn
 		ch.After = map[string]any{"commit_id": l.CommitID}
 		ch.Undo = "restore the version that was current before (the earlier versions stay in the history); an uncommitted draft is committed first as \"Draft changes auto-saved\""
 		do = func() (any, error) {
-			m, _, e := s.Client.Predict.RestoreCommit(ctx, in.NetworkID, id, l.CommitID)
+			m, _, e := s.API().Predict.RestoreCommit(ctx, in.NetworkID, id, l.CommitID)
 			return m, e
 		}
 	}

@@ -8,6 +8,7 @@ metadata:
   summary: "add a data file"
   maturity: "1"
   class: write
+  placement: "credential"
   effect: "org"
   secrets: "true"
   reversible: "false"

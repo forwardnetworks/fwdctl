@@ -8,8 +8,10 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/model"
+	"github.com/forwardnetworks/fwdctl/modelport"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const reachabilityName = "investigate-reachability"
@@ -62,7 +64,7 @@ func protocolText(raw json.RawMessage) string {
 	return strings.TrimSpace(string(raw))
 }
 
-func hopName(h fwd.Hop) string {
+func hopName(h model.Hop) string {
 	if h.DisplayName != "" {
 		return h.DisplayName
 	}
@@ -74,7 +76,7 @@ func hopName(h fwd.Hop) string {
 
 // addNetworkFunctions adds what Forward says a hop evaluated: the ACLs (name, where, action) and the security zones the packet entered and left by.
 // A hop with none gets no keys, so a device without ACLs or zones is shown as before.
-func addNetworkFunctions(row map[string]any, h fwd.Hop) {
+func addNetworkFunctions(row map[string]any, h model.Hop) {
 	if len(h.ACLs) > 0 {
 		acls := make([]map[string]any, 0, len(h.ACLs))
 		for _, a := range h.ACLs {
@@ -102,7 +104,7 @@ func addNetworkFunctions(row map[string]any, h fwd.Hop) {
 	}
 }
 
-func pathEvidence(p fwd.Path, class string, snapshot *string) result.Evidence {
+func pathEvidence(p model.Path, class string, snapshot *string) result.Evidence {
 	devices := make([]string, 0, len(p.Hops))
 	for _, h := range p.Hops {
 		devices = append(devices, hopName(h))
@@ -159,7 +161,7 @@ func pathEvidence(p fwd.Path, class string, snapshot *string) result.Evidence {
 const maxPathHops = 40
 
 // pathSignature identifies a path by its classification and the devices and interfaces it crosses, so identical paths can be reported once.
-func pathSignature(p fwd.Path, class string) string {
+func pathSignature(p model.Path, class string) string {
 	var b strings.Builder
 	b.WriteString(class)
 	for _, h := range p.Hops {
@@ -170,7 +172,7 @@ func pathSignature(p fwd.Path, class string) string {
 
 // uniquePathEvidence returns the evidence of at most limit DIFFERENT paths; a path that repeats one already listed (Forward returns the same path for several equal-cost or
 // duplicate matches) is counted on the first one as identical_paths instead of being listed again.
-func uniquePathEvidence[T any](items []T, path func(T) fwd.Path, class func(T) string, snapshot *string, limit int) []result.Evidence {
+func uniquePathEvidence[T any](items []T, path func(T) model.Path, class func(T) string, snapshot *string, limit int) []result.Evidence {
 	var ev []result.Evidence
 	index := map[string]int{}
 	count := map[string]int{}
@@ -197,7 +199,7 @@ func uniquePathEvidence[T any](items []T, path func(T) fwd.Path, class func(T) s
 
 // ecmpKey groups different paths that one flow can take between the same two points with the same outcome: the classification, the first hop
 // (device and ingress interface) and the last hop device. Two or more different paths in a group are equal-cost (or otherwise parallel) branches.
-func ecmpKey(p fwd.Path, class string) string {
+func ecmpKey(p model.Path, class string) string {
 	if len(p.Hops) == 0 {
 		return class
 	}
@@ -207,9 +209,9 @@ func ecmpKey(p fwd.Path, class string) string {
 
 // markECMP numbers the branch groups: each listed path of a group with several different paths gets ecmp_group, ecmp_branches (different paths in
 // the group, listed or not) and, but for the group's first path, diverges_at (the hop where it parts from that first path), and the first evidence lists every group.
-func markECMP[T any](items []T, path func(T) fwd.Path, class func(T) string, ev []result.Evidence, index map[string]int) {
+func markECMP[T any](items []T, path func(T) model.Path, class func(T) string, ev []result.Evidence, index map[string]int) {
 	type group struct {
-		first  fwd.Path
+		first  model.Path
 		sigs   map[string]bool
 		listed int
 		class  string
@@ -259,7 +261,7 @@ func markECMP[T any](items []T, path func(T) fwd.Path, class func(T) string, ev 
 }
 
 // sharedPrefix is how many leading hops two paths share (same device and interfaces).
-func sharedPrefix(a, b fwd.Path) int {
+func sharedPrefix(a, b model.Path) int {
 	n := 0
 	for n < len(a.Hops) && n < len(b.Hops) {
 		x, y := a.Hops[n], b.Hops[n]
@@ -292,7 +294,7 @@ func subVLAN(iface string) (int, bool) {
 // missingPeerOf recognises Forward's Missing Peer marker: a last hop named "<device>-missing-peer" stands for an uplink of <device> that carries traffic (a VLAN or
 // subinterface) to a peer no synthetic device claims. Nil when the last hop is an ordinary device. The interface is the hop's ingress interface, which Forward writes
 // "<device>/<interface>"; a vlan is given only when the interface name carries one.
-func missingPeerOf(p fwd.Path) map[string]any {
+func missingPeerOf(p model.Path) map[string]any {
 	n := len(p.Hops)
 	if n == 0 {
 		return nil
@@ -331,7 +333,7 @@ func nilIfEmpty(s string) any {
 	return s
 }
 
-func investigateReachability(ctx context.Context, s *fwd.Session, raw json.RawMessage) (result.Result, error) {
+func investigateReachability(ctx context.Context, s session.Session, raw json.RawMessage) (result.Result, error) {
 	var in reachabilityInput
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return result.Result{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
@@ -362,12 +364,12 @@ func investigateReachability(ctx context.Context, s *fwd.Session, raw json.RawMe
 		if err != nil {
 			return result.Result{}, err
 		}
-		cx := fwd.Context(in.NetworkID, snap)
-		if !fwd.IsReady(snap) {
+		cx := modelport.SnapshotContext(in.NetworkID, snap)
+		if !session.IsReady(snap) {
 			return result.NewUnknown(reachabilityName, "No processed snapshot is available to answer from", cx, []string{"no processed snapshot; nothing was searched"},
 				result.Options{NextActions: []string{"investigate-collection-failure"}})
 		}
-		return reachabilitySearch(ctx, s, in, q, fwd.SnapshotID(cx), cx, fwd.SnapshotIDPtr(snap))
+		return reachabilitySearch(ctx, s, in, q, modelport.SnapshotID(cx), cx, session.SnapshotIDPtr(snap))
 	}
 	mx, mgroups, merr := parseMatrix(raw, in) // validated before any request
 	if mx != nil && in.Explain != "" {
@@ -388,19 +390,19 @@ func investigateReachability(ctx context.Context, s *fwd.Session, raw json.RawMe
 	if err != nil {
 		return result.Result{}, err
 	}
-	cx := fwd.Context(in.NetworkID, snap)
-	if !fwd.IsReady(snap) {
+	cx := modelport.SnapshotContext(in.NetworkID, snap)
+	if !session.IsReady(snap) {
 		return result.NewUnknown(reachabilityName, "No processed snapshot is available to answer from", cx,
 			[]string{"no processed snapshot; nothing was measured"},
 			result.Options{NextActions: []string{"investigate-collection-failure"}})
 	}
-	sid := fwd.SnapshotIDPtr(snap)
+	sid := session.SnapshotIDPtr(snap)
 	if mx != nil {
-		return reachabilityMatrix(ctx, s, in, mx, mgroups, fwd.SnapshotID(cx), cx, sid)
+		return reachabilityMatrix(ctx, s, in, mx, mgroups, modelport.SnapshotID(cx), cx, sid)
 	}
-	doc, err := s.SearchPaths(ctx, in.NetworkID, fwd.PathQuery{
+	doc, err := s.SearchPaths(ctx, in.NetworkID, model.PathQuery{
 		DstIP: in.DstIP, SrcIP: in.SrcIP, From: in.From, Protocol: protocolText(in.Protocol),
-		SrcPort: in.SrcPort, DstPort: in.DstPort, Intent: in.Intent, SnapshotID: fwd.SnapshotID(cx),
+		SrcPort: in.SrcPort, DstPort: in.DstPort, Intent: in.Intent, SnapshotID: modelport.SnapshotID(cx),
 		MaxResults: in.MaxResults, MaxSeconds: in.MaxSeconds, ReturnPaths: returnPathResults(in.ReturnPath), WithNetworkFunctions: true,
 	})
 	if err != nil {
@@ -427,12 +429,12 @@ func investigateReachability(ctx context.Context, s *fwd.Session, raw json.RawMe
 
 	type classified struct {
 		class string
-		path  fwd.Path
+		path  model.Path
 	}
 	var all, real []classified
 	delivered := 0
 	for _, p := range doc.Paths {
-		c := classified{fwd.Classify(p), p}
+		c := classified{model.Classify(p), p}
 		all = append(all, c)
 		switch c.class {
 		case "delivered":
@@ -479,11 +481,11 @@ func investigateReachability(ctx context.Context, s *fwd.Session, raw json.RawMe
 		}
 		ev[0].Detail["flow"] = flow
 		if in.Explain == "routes" {
-			limits = append(limits, explainHopRoutes(ctx, s, in.NetworkID, fwd.SnapshotID(cx), in.DstIP, ev)...)
+			limits = append(limits, explainHopRoutes(ctx, s, in.NetworkID, modelport.SnapshotID(cx), in.DstIP, ev)...)
 		}
 		if in.Explain == "trace" { // the trace follows the path-search evidence
-			limits = append(limits, addHopPlatform(ctx, s, in.NetworkID, fwd.SnapshotID(cx), ev)...)
-			te, tl := explainTrace(ctx, s, in, fwd.SnapshotID(cx), sid)
+			limits = append(limits, addHopPlatform(ctx, s, in.NetworkID, modelport.SnapshotID(cx), ev)...)
+			te, tl := explainTrace(ctx, s, in, modelport.SnapshotID(cx), sid)
 			limits = append(limits, tl...)
 			if te != nil {
 				ev = append(ev, *te)
@@ -493,9 +495,9 @@ func investigateReachability(ctx context.Context, s *fwd.Session, raw json.RawMe
 	}
 	var omitted []result.Omission
 	pathEv := func() []result.Evidence {
-		ev := uniquePathEvidence(ordered, func(c classified) fwd.Path { return c.path }, func(c classified) string { return c.class }, sid, maxReachabilityEvidence)
+		ev := uniquePathEvidence(ordered, func(c classified) model.Path { return c.path }, func(c classified) string { return c.class }, sid, maxReachabilityEvidence)
 		ev = annotateFirst(ev)
-		if distinct := countDistinct(all, func(c classified) fwd.Path { return c.path }, func(c classified) string { return c.class }); distinct > len(ev) {
+		if distinct := countDistinct(all, func(c classified) model.Path { return c.path }, func(c classified) string { return c.class }); distinct > len(ev) {
 			omitted = append(omitted, result.Omission{What: "distinct paths", Total: distinct, Shown: len(ev), Next: "one path per outcome is shown first; narrow the flow (src_port, dst_port, from) to see the rest"})
 		}
 		return ev
@@ -522,7 +524,7 @@ func investigateReachability(ctx context.Context, s *fwd.Session, raw json.RawMe
 		if len(real) == 0 {
 			limits = append(limits, "only incomplete or unclassified outcomes were returned")
 		}
-		ev := uniquePathEvidence(all, func(c classified) fwd.Path { return c.path }, func(c classified) string { return c.class }, sid, 3)
+		ev := uniquePathEvidence(all, func(c classified) model.Path { return c.path }, func(c classified) string { return c.class }, sid, 3)
 		ev = annotateFirst(ev)
 		finding, next := "The returned paths do not establish whether the flow is delivered", []string{"investigate-collection-failure"}
 		for _, c := range all {
@@ -580,7 +582,7 @@ func outcomeSummary[T any](items []T, class func(T) string) (string, []string) {
 }
 
 // countDistinct counts the paths that differ in classification, devices or interfaces.
-func countDistinct[T any](items []T, path func(T) fwd.Path, class func(T) string) int {
+func countDistinct[T any](items []T, path func(T) model.Path, class func(T) string) int {
 	seen := map[string]bool{}
 	for _, it := range items {
 		seen[pathSignature(path(it), class(it))] = true
@@ -598,7 +600,7 @@ func returnPathResults(on bool) int {
 
 // returnFlowSummary describes the return flow (destination back to source) beside the forward answer: the summary for the evidence, its verdict (delivered, blocked or
 // undetermined) and a limit when it was asked for but Forward returned no return paths. It returns nothing unless return_path was asked for.
-func returnFlowSummary(doc fwd.PathResult, asked bool) (map[string]any, string, string) {
+func returnFlowSummary(doc model.PathResult, asked bool) (map[string]any, string, string) {
 	if !asked {
 		return nil, "", ""
 	}
@@ -607,13 +609,13 @@ func returnFlowSummary(doc fwd.PathResult, asked bool) (map[string]any, string, 
 	}
 	delivered, classes := 0, map[string]int{}
 	for _, p := range doc.ReturnPaths {
-		k := fwd.Classify(p)
+		k := model.Classify(p)
 		classes[k]++
 		if k == "delivered" {
 			delivered++
 		}
 	}
-	verdict := fwd.Verdict(doc.ReturnPaths, doc.TimedOut)
+	verdict := model.Verdict(doc.ReturnPaths, doc.TimedOut)
 	return map[string]any{"paths": len(doc.ReturnPaths), "delivered": delivered, "outcomes": classes, "verdict": verdict}, verdict, ""
 }
 

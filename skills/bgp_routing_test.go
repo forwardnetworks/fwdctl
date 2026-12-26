@@ -9,12 +9,19 @@ import (
 	"github.com/forwardnetworks/fwdctl/result"
 )
 
+// routingRoutes is a Forward that serves only the bgp-prefix routes: it answers "No endpoint" for the rp ones, as a build without them does.
 func routingRoutes() map[string]fwdtest.Handler {
+	missing := func(r *http.Request, _ []byte) (int, any) {
+		return 404, map[string]any{"message": "No endpoint " + r.Method + " " + r.URL.Path + "."}
+	}
 	node := func(dev string, rs int) map[string]any {
 		return map[string]any{"device": dev, "vrf": "default", "routeSetId": rs, "asNumber": 65000 + rs, "protocol": "BGP"}
 	}
 	return map[string]fwdtest.Handler{
-		snapsPath: ready("s1"),
+		snapsPath:                                 ready("s1"),
+		"POST /api/networks/n1/rp-prefix-search":  missing,
+		"POST /api/networks/n1/rp-prefix-trace":   missing,
+		"POST /api/networks/n1/rp-prefix-details": missing,
 		"POST /api/networks/n1/bgp-prefix-search": fwdtest.Const(200, map[string]any{
 			"origin":           []any{map[string]any{"device": "edge1", "vrf": "default", "protocol": "BGP"}},
 			"devicesByOutcome": map[string]any{"INSTALLED": []any{map[string]any{"device": "core1", "vrf": "default", "protocol": "BGP"}, map[string]any{"device": "core2", "vrf": "default", "protocol": "BGP"}}, "REJECTED": []any{map[string]any{"device": "dist1", "vrf": "default", "protocol": "BGP"}}},
@@ -23,9 +30,14 @@ func routingRoutes() map[string]fwdtest.Handler {
 		"POST /api/networks/n1/bgp-prefix-details": func(_ *http.Request, b []byte) (int, any) {
 			return 200, map[string]any{"prefix": "10.9.0.0/24", "device": "core1", "vrf": "default", "attributes": map[string]any{"asPath": []any{65001}, "localPref": 100}, "policies": map[string]any{"IMPORT": map[string]any{"rule": "permit"}}}
 		},
-		"GET /api/networks/n1/devices/core1": fwdtest.Const(200, map[string]any{"device": "core1", "vendor": "CISCO", "model": "n9k", "vrfs": []any{map[string]any{"vrf": "default",
-			"recvAdvertisements":          []any{map[string]any{"nexthop": "192.0.2.1", "outcome": "INSTALLED", "originatedFrom": map[string]any{"device": "edge1", "vrf": "default"}}},
-			"moreSpecificInstalledRoutes": []any{"10.9.0.0/25"}}}}),
+		"GET /api/networks/n1/devices/core1": func(r *http.Request, _ []byte) (int, any) {
+			if r.URL.Query().Get("view") != "bgp-prefix-info" { // a build without the view answers the plain device
+				return 200, map[string]any{"name": "core1", "vendor": "CISCO"}
+			}
+			return 200, map[string]any{"device": "core1", "vendor": "CISCO", "model": "n9k", "vrfs": []any{map[string]any{"vrf": "default",
+				"recvAdvertisements":          []any{map[string]any{"nexthop": "192.0.2.1", "outcome": "INSTALLED", "originatedFrom": map[string]any{"device": "edge1", "vrf": "default"}}},
+				"moreSpecificInstalledRoutes": []any{"10.9.0.0/25"}}}}
+		},
 		"GET /api/networks/n1/bgp-installed-prefixes": fwdtest.Const(200, map[string]any{"totalPrefixCount": 3, "nodes": []any{map[string]any{"device": "core1", "vendorOs": "cisco_nxos", "vrf": "default", "prefixes": []any{"10.9.0.0/24", "10.8.0.0/24"}}}}),
 	}
 }
@@ -34,7 +46,7 @@ func routingRoutes() map[string]fwdtest.Handler {
 func TestRoutingSearchGivesOriginAndOutcomes(t *testing.T) {
 	r, srv := mustRun(t, "inspect-bgp-neighbors", routingRoutes(), `{"network_id":"n1","routing":{"prefix":"10.9.0.0/24"}}`)
 	b, l := jsonOf(r), strings.Join(r.Limits, " ")
-	if r.Status != result.OK || writes(srv) != 1 { // the search is a POST that reads
+	if r.Status != result.OK || writes(srv) != 2 { // the rp search, which this build refuses, and the bgp one: both are POSTs that read
 		t.Fatalf("%s writes=%d %s", r.Status, writes(srv), b)
 	}
 	for _, want := range []string{`"origin"`, `edge1`, `"INSTALLED"`, `"REJECTED"`, `core2`, `"count":2`} {

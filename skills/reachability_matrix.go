@@ -9,8 +9,9 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/model"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // matrixInput is investigate-reachability's matrix option: every ordered pair of endpoints searched in one bulk request, each flow paired with its reverse so asymmetric routing shows.
@@ -83,7 +84,7 @@ func parseMatrix(raw json.RawMessage, in reachabilityInput) (*matrixInput, []mat
 }
 
 // pathGroups labels a path with the transit groups its hops cross, in order, a repeat run of one group counted once. Without groups it is the device sequence.
-func pathGroups(p fwd.Path, groups []matrixGroup) []string {
+func pathGroups(p model.Path, groups []matrixGroup) []string {
 	var out []string
 	add := func(s string) {
 		if len(out) == 0 || out[len(out)-1] != s {
@@ -135,20 +136,20 @@ func sameSet(a, b []string) bool {
 func joinGroups(g []string) string { return strings.Join(g, " > ") }
 
 // reachabilityMatrix answers matrix: one bulk request with a query for every ordered pair.
-func reachabilityMatrix(ctx context.Context, s *fwd.Session, in reachabilityInput, m *matrixInput, groups []matrixGroup, snapID string, cx result.Context, sid *string) (result.Result, error) {
+func reachabilityMatrix(ctx context.Context, s session.Session, in reachabilityInput, m *matrixInput, groups []matrixGroup, snapID string, cx result.Context, sid *string) (result.Result, error) {
 	type pair struct{ from, to int }
 	var order []pair
-	var queries []fwd.PathQuery
+	var queries []model.PathQuery
 	for i := range m.Endpoints {
 		for j := range m.Endpoints {
 			if i == j {
 				continue
 			}
 			order = append(order, pair{i, j})
-			queries = append(queries, fwd.PathQuery{SrcIP: m.Endpoints[i].IP, DstIP: m.Endpoints[j].IP, Protocol: protocolText(in.Protocol), SrcPort: in.SrcPort, DstPort: in.DstPort})
+			queries = append(queries, model.PathQuery{SrcIP: m.Endpoints[i].IP, DstIP: m.Endpoints[j].IP, Protocol: protocolText(in.Protocol), SrcPort: in.SrcPort, DstPort: in.DstPort})
 		}
 	}
-	cells, err := s.SearchPathsBulk(ctx, in.NetworkID, queries, fwd.BulkOptions{SnapshotID: snapID, Intent: in.Intent, MaxResults: 3, MaxSeconds: in.MaxSeconds, MaxOverallSeconds: m.MaxOverallSeconds})
+	cells, err := s.SearchPathsBulk(ctx, in.NetworkID, queries, model.BulkOptions{SnapshotID: snapID, Intent: in.Intent, MaxResults: 3, MaxSeconds: in.MaxSeconds, MaxOverallSeconds: m.MaxOverallSeconds})
 	if err != nil {
 		return result.Result{}, err
 	}
@@ -180,11 +181,11 @@ func reachabilityMatrix(ctx context.Context, s *fwd.Session, in reachabilityInpu
 			row["timed_out"] = true
 			timedOut++
 		default:
-			co.verdict = fwd.Verdict(c.Paths, c.TimedOut)
+			co.verdict = model.Verdict(c.Paths, c.TimedOut)
 			if len(c.Paths) > 0 {
 				top := c.Paths[0]
 				for _, p := range c.Paths {
-					if fwd.Classify(p) == "delivered" {
+					if model.Classify(p) == "delivered" {
 						top = p
 						break
 					}
@@ -193,8 +194,8 @@ func reachabilityMatrix(ctx context.Context, s *fwd.Session, in reachabilityInpu
 				for _, h := range top.Hops {
 					co.devices = append(co.devices, h.Device)
 				}
-				row["outcome"] = fwd.Classify(top)
-				if fwd.Classify(top) == "incomplete_model" && top.ForwardingOutcome == "DELIVERED_TO_INCORRECT_LOCATION" {
+				row["outcome"] = model.Classify(top)
+				if model.Classify(top) == "incomplete_model" && top.ForwardingOutcome == "DELIVERED_TO_INCORRECT_LOCATION" {
 					row["leaves_the_model"] = leavesModelNote
 				}
 				row["groups"] = co.groups

@@ -1,11 +1,11 @@
 ---
 name: inspect-edge
-description: "Finds where traffic leaves the network (view exits), its public interface IPs (public_addresses) and good trace sources (trace_sources). Use when asked where the internet attaches."
+description: "Finds where traffic leaves the network (exits), what it advertises to the internet (internet_advertised), its public IPs (public_addresses) and trace_sources. Use when asked about the edge."
 compatibility: "Reading the skill needs nothing. To run its analyses against Forward: the fwdctl binary on PATH and FORWARD_URL, FORWARD_USERNAME and FORWARD_PASSWORD in the environment."
 license: Proprietary
 metadata:
   cluster: "edge-synthetic"
-  summary: "exits, public IPs, trace"
+  summary: "exits, advertised, public IPs"
   maturity: "1"
   class: read
   reversible: "n/a"
@@ -21,15 +21,16 @@ is one call, not a hand-written set of queries. It is the feed for `plan-synthet
 
 ## Views
 
-`view` picks the question: `exits` (the default; where the network hands traffic off), `public_addresses` (which public IPv4 addresses the network's own equipment carries) or `trace_sources` (which devices are good sources to trace from). Every view takes `network_id`, `snapshot_id` and `vrf`; the rest are per view, and **an input that belongs to another view is rejected by name**.
+`view` picks the question: `exits` (the default; where the network hands traffic off), `public_addresses` (which public IPv4 addresses the network's own equipment carries), `trace_sources` (which devices are good sources to trace from) or `internet_advertised` (which prefixes the network advertises to the internet, and whether given addresses are among them). Every view takes `network_id`, `snapshot_id` and `vrf`; the rest are per view, and **an input that belongs to another view is rejected by name**.
 
 | `view` | Inputs it takes (besides `network_id`, `snapshot_id`, `vrf`) |
 |---|---|
 | `exits` | `device` (narrow), `include_owned` (also list the handoffs to modelled devices; by default only their count), `limit` (default 40, at most 200) |
 | `public_addresses` | `device` (exact name), `role` (`management`, `loopback`, `customer_facing`, `internet_facing`, `unknown`), `limit` (default 50, at most 200), `offset` |
 | `trace_sources` | `target_ip` (**required**: the control address a good source must reach), `exclude` (device names to skip, such as the edge itself), `candidates` (how many to trace, default 12, at most 30) |
+| `internet_advertised` | `device`, `limit` (prefixes, default 50, at most 200), `offset`, `advertised`: `addresses` (IPv4 addresses or CIDRs to answer for, at most 50), `internet_as` and `not_internet_as` (peer AS numbers you know the class of) |
 
-The sections below are the view `exits`; the other two views are in `reference/views.md`. See `schema.json`.
+The sections below are the view `exits`; the other views are in `reference/views.md`. See `schema.json`.
 
 ## Procedure
 
@@ -70,9 +71,9 @@ The envelope in `schema/skill-result.schema.json`.
 
 `plan-synthetic-device` to model what lies beyond; `inspect-bgp-neighbors` to see the upstream's AS and what is advertised; `inspect-inventory` with `kind: ip_owner` for an address.
 
-## Views public_addresses and trace_sources
+## Views public_addresses, trace_sources and internet_advertised
 
-`public_addresses` answers where the network uses public addresses on its own equipment and what kind of interface carries each (the evidence step before touching the internet node's excluded subnets or explaining an exposure result); `trace_sources` picks devices that are good sources to trace from toward a target. Their procedure, evidence, how to read each result and their limits are in `reference/views.md` (`fwdctl describe inspect-edge reference/views.md`): read it before answering from either view.
+`public_addresses` answers where the network uses public addresses on its own equipment and what kind of interface carries each (the evidence step before touching the internet node's excluded subnets or explaining an exposure result); `trace_sources` picks devices that are good sources to trace from toward a target. `internet_advertised` answers "is this public address advertised to the internet?": it classes every external BGP session (and says why), lists the prefixes sent to the internet ones, and gives each address in `advertised.addresses` a `yes`, `partial`, `no` or `unknown`. Their procedure, evidence, how to read each result and their limits are in `reference/views.md` (`fwdctl describe inspect-edge reference/views.md`): read it before answering from any of them.
 
 ## Running this skill
 
@@ -82,4 +83,5 @@ Run `fwdctl run inspect-edge --help` for the inputs and an example, then give th
 
 ```bash
 echo '{"network_id": "<id>", "vrf": "INET"}' | fwdctl run inspect-edge
+echo '{"network_id": "<id>", "view": "internet_advertised", "advertised": {"addresses": ["<address or CIDR>"]}}' | fwdctl run inspect-edge
 ```

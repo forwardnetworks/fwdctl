@@ -10,7 +10,7 @@
 | a command prints nothing for minutes, or an agent's tool runner moves it to the background | The first query on a very large snapshot (tens of thousands of devices) can take minutes while Forward loads it; later ones take seconds. `fwdctl run` prints `still running after ...` on stderr every 30 seconds so it is visibly alive. Give the command a longer tool timeout or run it in the background and read its output when it ends; `FORWARD_TIMEOUT` and `FORWARD_NQE_WAIT` bound the wait. |
 | `unexpected EOF` on `POST /api/nqe` | Forward closed the connection, usually because the query produced or held too much (a big network, whole records selected). Filter to one vendor before iterating nested lists, select scalar fields, and page with `--limit`/`--offset`. See the gotcha "Large networks" in `fwdctl describe author-nqe-query gotchas`. |
 | `504 Gateway Timeout: stream timeout` on a query that runs for minutes | The one-request (synchronous) form was cut off by a gateway. Runs are asynchronous by default now, which has no such limit; if you set FORWARD_NQE_MODE=sync or --sync, drop it. |
-| `403` with `Missing permission: <name>` | The login lacks that permission; fwdctl names it. The ones that come up: `DEBUG_NQE` (nqe metrics), `DEBUG_COLLECTORS` (collector resource metrics in the slow view), `VIEW_NQE_LIBRARY` (nqe explain, saved queries; `nqe explain --file` also needs WRITE_TO_NQE_LIBRARY to save its draft), `VIEW_DEVICE_CREDENTIALS` (the C2S Access Portal credential read), `MANAGE_COLLECTION_SOURCES` (changing devices and cloud sources), `EDIT_ORG_COLLECTION_SETTINGS` (disabled commands, collection limits). Ask an organization administrator for the role; `inspect-access view explain` says which role holds a permission. |
+| `403` with `Missing permission: <name>` | The login lacks that permission; fwdctl names it. The ones that come up: `DEBUG_NQE` (nqe metrics), `DEBUG_COLLECTORS` (collector resource metrics in the slow view), `VIEW_NQE_LIBRARY` (nqe explain, saved queries; `nqe explain --file` also needs WRITE_TO_NQE_LIBRARY to save its draft), `VIEW_DEVICE_CREDENTIALS` (the C2S Access Portal credential read), `EDIT_COLLECTION_SOURCES`, named `MANAGE_COLLECTION_SOURCES` before 26.12 (changing devices and cloud sources), `EDIT_ORG_COLLECTION_SETTINGS` (disabled commands, collection limits). Ask an organization administrator for the role; `inspect-access view explain` says which role holds a permission. |
 | `unknown` and the limits say no processed snapshot | Nothing has been collected, or the newest snapshot is still processing. Run `inspect-snapshots`, then `investigate-collection-failure`. |
 | `unknown` after an empty result | An empty answer is not evidence. Read `limits`: the filter may match nothing, or the data may be absent. |
 | the saved Network Maps (custom diagrams) are wanted, or a list of them is empty | Forward's API serves them: `fwdctl run inspect-topology` with `kind` `maps` lists a network's maps and directories, and with `map_id` shows one map's devices against a snapshot. Reading them needs the VIEW_NETWORK_MAPS permission (Preview routes), and a refused read is an error or `unknown`, never an empty list. An empty list from a successful read means no maps are saved in that network. |
@@ -18,3 +18,23 @@
 | a skill name is rejected | `fwdctl list` shows the current names; retired names are aliases and still work. |
 | `fwdctl nqe lint` says valid but Forward rejects the query | The checker says nothing where it cannot tell a type (imports, pattern captures). Run `validate-nqe-query`. |
 | Claude Code shows no diagnostics for `.nqe` files | `fwdctl` must be on the `PATH` of the shell that started `claude`, and the plugin must be installed. Check `/plugin` for an `Executable not found` error. |
+
+## Exit codes across the tools
+
+An agent that runs fwdctl, kairos and datum together reads three sets of exit codes. This table says what each code means and which result status a wrapper gives it. Only `holds` is `ok`. Anything not judged (`unreadable`, `refused`, `not judged`, `vacuous`, or a verdict that is missing) is `unknown`, never `ok`. Bad input and a run that could not start are `error`. The codes of fwdctl are checked against the command by a test; kairos and datum are as their own sessions report them (read from source, not run against a live system). datum's `refused` is the predict verdict only: a change's stage or status can also read `refused` for other reasons, and is not a failed policy.
+
+| tool | code | outcome | status |
+|---|---|---|---|
+| fwdctl | 0 | holds | ok |
+| fwdctl | 1 | violated | failed |
+| fwdctl | 2 | not judged | unknown |
+| fwdctl | 3 | could not run | error |
+| fwdctl | 64 | bad input | error |
+| kairos | 0 | holds | ok |
+| kairos | 1 | violated | failed |
+| kairos | 2 | bad input | error |
+| kairos | 3 | unreadable | unknown |
+| datum | predict holds | holds | ok |
+| datum | predict refused | violated | failed |
+| datum | predict not judged | not judged | unknown |
+| datum | predict missing | missing | unknown |

@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const environmentName = "inspect-environment"
@@ -23,7 +23,7 @@ type environmentInput struct {
 // inspectEnvironment states what the session is talking to: the Forward build, the organization and login, the capabilities the
 // SDK has seen, the vulnerability index age and (on request) the organization properties that differ from the defaults. It is
 // account-level, and it lists no users, tokens or roles.
-func inspectEnvironment(ctx context.Context, s *fwd.Session, raw json.RawMessage) (result.Result, error) {
+func inspectEnvironment(ctx context.Context, s session.Session, raw json.RawMessage) (result.Result, error) {
 	var in environmentInput
 	if len(raw) > 0 {
 		if err := json.Unmarshal(raw, &in); err != nil {

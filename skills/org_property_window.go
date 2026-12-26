@@ -7,10 +7,11 @@ import (
 	"strings"
 	"time"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/model"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // windowPoll is how often the reprocessing is polled (nowFunc, in inspect_snapshots.go, is the clock). Both are variables so the tests can drive them.
@@ -23,7 +24,7 @@ type windowPlan struct {
 	blockers []string
 	baseline map[string]bool // snapshot ids actively busy now
 	notes    []string
-	target   *forward.Snapshot
+	target   *domain.Snapshot
 }
 
 // orgTimeZone maps the organization's TIME_ZONE value (AMERICA_NEW_YORK) to a Go location, or nil when it cannot be mapped with certainty.
@@ -46,7 +47,7 @@ func orgTimeZone(v string) *time.Location {
 
 // scheduleFires says whether a collection schedule may start a collection between now and end: (true, why) when it may or when that cannot be told (unknown is blocking), (false, "")
 // when it certainly does not. last is the time of the network's last collection (zero when unknown); orgTZ is the organization's zone for a schedule that names none.
-func scheduleFires(c forward.CollectionSchedule, now, end, last time.Time, orgTZ *time.Location) (bool, string) {
+func scheduleFires(c domain.CollectionSchedule, now, end, last time.Time, orgTZ *time.Location) (bool, string) {
 	if !c.Enabled {
 		return false, ""
 	}
@@ -105,7 +106,7 @@ func scheduleFires(c forward.CollectionSchedule, now, end, last time.Time, orgTZ
 
 // planWindow reads everything a guarded window depends on: the target snapshot, every snapshot being worked on in any network, and every enabled collection schedule that may fire
 // before the window ends. Anything it cannot read is a blocker (unknown is never a pass).
-func planWindow(ctx context.Context, s *fwd.Session, in editOrgPropertyInput, cfg fwd.OrgConfig, window time.Duration) (*windowPlan, error) {
+func planWindow(ctx context.Context, s session.Session, in editOrgPropertyInput, cfg model.OrgConfig, window time.Duration) (*windowPlan, error) {
 	p := &windowPlan{baseline: map[string]bool{}}
 	sn, err := s.Snapshot(ctx, in.NetworkID, in.ReprocessSnapshotID)
 	switch {
@@ -144,7 +145,7 @@ func planWindow(ctx context.Context, s *fwd.Session, in editOrgPropertyInput, cf
 				}
 			}
 		}
-		sch, _, cerr := s.Client.CollectionSchedules.List(ctx, nid)
+		sch, _, cerr := s.API().CollectionSchedules.List(ctx, nid)
 		if cerr != nil {
 			p.blockers = append(p.blockers, fmt.Sprintf("network %s (%s): its collection schedules could not be read, so a collection starting in the window cannot be ruled out: %v", nid, n.Name, cerr))
 			continue
@@ -162,7 +163,7 @@ func planWindow(ctx context.Context, s *fwd.Session, in editOrgPropertyInput, cf
 // orgPropertyWindow is a guarded window: set an org property, reprocess ONE named snapshot so the new value takes effect, wait for it to finish, and ALWAYS put the original value back
 // (also when the reprocess fails or the wait runs out). It refuses to start while any snapshot in any network is being worked on or a collection schedule may fire before the window
 // ends, because the property is organization-wide and every network processing in the window would use the experimental value.
-func orgPropertyWindow(ctx context.Context, s *fwd.Session, in editOrgPropertyInput, w windowSpec) (result.Result, error) {
+func orgPropertyWindow(ctx context.Context, s session.Session, in editOrgPropertyInput, w windowSpec) (result.Result, error) {
 	cx := w.cx
 	if in.NetworkID == "" || in.Value == "" || in.Clear {
 		return result.Result{}, fmt.Errorf("%w: a window needs reprocess_snapshot_id, network_id (the snapshot's network) and value (not clear)", ErrInvalidInput)
@@ -252,7 +253,7 @@ func orgPropertyWindow(ctx context.Context, s *fwd.Session, in editOrgPropertyIn
 			sn, err := s.Snapshot(ctx, in.NetworkID, in.ReprocessSnapshotID)
 			if err == nil && sn != nil {
 				final = sn.State
-				if !fwd.InProgress(sn.State) && sn.State != "" {
+				if !model.InProgress(sn.State) && sn.State != "" {
 					return
 				}
 			}
@@ -299,7 +300,7 @@ func orgPropertyWindow(ctx context.Context, s *fwd.Session, in editOrgPropertyIn
 }
 
 // planWindowBusy lists the snapshots being worked on now, by id, with where they are.
-func planWindowBusy(ctx context.Context, s *fwd.Session) (map[string]string, error) {
+func planWindowBusy(ctx context.Context, s session.Session) (map[string]string, error) {
 	nets, err := s.Networks(ctx)
 	if err != nil {
 		return nil, err
@@ -327,7 +328,7 @@ type windowSpec struct {
 	risk       string
 	needConfirm,
 	confirmed bool
-	cfg    fwd.OrgConfig
+	cfg    model.OrgConfig
 	limits []string
 	cx     result.Context
 }

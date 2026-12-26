@@ -12,6 +12,7 @@ import (
 
 func renameRoutes(patch *map[string]any, renamed *bool) map[string]fwdtest.Handler {
 	return map[string]fwdtest.Handler{
+		"GET /api/networks/n1/controller-managed-setups": fwdtest.Const(200, []any{}),
 		"GET /api/networks/n1/classic-devices": func(*http.Request, []byte) (int, any) {
 			name := "r1"
 			if *renamed {

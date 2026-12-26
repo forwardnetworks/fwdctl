@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const collectionName = "inspect-collection"
@@ -16,7 +16,7 @@ func init() { Register(collectionName, inspectCollection) }
 // inspectCollection is one door to everything about collection that is read-only: view "status" (how it is going now) or
 // "config" (what Forward is asked to collect) "migration" (devices Forward's UI says need to move to a controller-managed setup) or "discovery" (Forward's device discovery: jobs, devices found and not yet added, schedules). Why a finished snapshot is missing devices stays in investigate-collection-failure,
 // which classifies; this reports.
-func inspectCollection(ctx context.Context, s *fwd.Session, raw json.RawMessage) (result.Result, error) {
+func inspectCollection(ctx context.Context, s session.Session, raw json.RawMessage) (result.Result, error) {
 	var in struct {
 		View string `json:"view"`
 	}

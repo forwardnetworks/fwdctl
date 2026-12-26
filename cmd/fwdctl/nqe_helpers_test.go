@@ -25,8 +25,18 @@ func TestQueryIDProblemCatchesATypoLocally(t *testing.T) {
 	if p := commitIDProblem("0123456789abcdef0123456789abcdef0123456"); !strings.Contains(p, "39") {
 		t.Errorf("a short commit id: %q", p)
 	}
-	if p := commitIDProblem("9f3c"); p != "" {
-		t.Errorf("a short prefix is left to Forward: %q", p)
+	// Forward 26.12 refuses a short prefix (400 "A SHA-1 digest is 40 hex digits, not 8") and the SDK has no library commit list to
+	// resolve one, so a prefix is refused before any request, saying a full id is needed. An empty id still means the head.
+	for _, short := range []string{"9f3c", "dc4f5420"} {
+		if p := commitIDProblem(short); !strings.Contains(p, "40 hex digits") || !strings.Contains(p, "short prefix") {
+			t.Errorf("a short prefix must be refused before the call: %q", p)
+		}
+	}
+	if p := commitIDProblem(""); p != "" {
+		t.Errorf("no commit id means the head: %q", p)
+	}
+	if p := commitIDProblem("0123456789abcdef0123456789abcdef01234567"); p != "" {
+		t.Errorf("a full id passes: %q", p)
 	}
 	if p := queryIDProblem("Q_abc"); p != "" {
 		t.Errorf("a placeholder that is not hex-length-checkable stays the server's call: %q", p)

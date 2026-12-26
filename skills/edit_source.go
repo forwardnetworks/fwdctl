@@ -3,11 +3,13 @@ package skills
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/model"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const editSourceName = "edit-source"
@@ -24,6 +26,11 @@ type editSourceInput struct {
 	SecretEnv  string          `json:"secret_env"`
 	Confirm    string          `json:"confirm"`
 	Apply      bool            `json:"apply"`
+	// meraki_setup
+	APIKeyCredential     string `json:"api_key_credential"`
+	LoginCredential      string `json:"login_credential"`
+	PrivateAPICollection *bool  `json:"private_api_collection"`
+	Region               string `json:"region"`
 }
 
 // secretKeyNamesInDefinition returns the keys in a definition whose names say they hold a secret: a secret is never typed into the input JSON (shell history, agent transcripts and
@@ -39,7 +46,7 @@ func secretKeyNamesInDefinition(raw json.RawMessage) []string {
 		switch m := x.(type) {
 		case map[string]any:
 			for k, val := range m {
-				if fwd.SecretKey(k) && !strings.HasSuffix(strings.ToLower(k), "id") {
+				if model.SecretKey(k) && !strings.HasSuffix(strings.ToLower(k), "id") {
 					bad = append(bad, k)
 				}
 				walk(val)
@@ -56,12 +63,12 @@ func secretKeyNamesInDefinition(raw json.RawMessage) []string {
 
 // sourceSecrets reads the secret for a write once: a file (mode 600) or an environment variable. The text is either the one secret or, for an object with several (SNMP v3), a JSON
 // object of named secrets; need names them in order and the first is what a plain text secret means.
-func sourceSecrets(in editSourceInput, need ...string) (map[string]fwd.Secret, error) {
-	sec, err := fwd.ReadSecret(in.SecretFile, in.SecretEnv)
+func sourceSecrets(s session.Session, in editSourceInput, need ...string) (map[string]model.Secret, error) {
+	sec, err := s.ReadSecret(in.SecretFile, in.SecretEnv)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
 	}
-	out := map[string]fwd.Secret{}
+	out := map[string]model.Secret{}
 	text := strings.TrimSpace(sec.Reveal())
 	if strings.HasPrefix(text, "{") {
 		var m map[string]string
@@ -70,7 +77,7 @@ func sourceSecrets(in editSourceInput, need ...string) (map[string]fwd.Secret, e
 		}
 		for _, n := range need {
 			if v, ok := m[n]; ok && v != "" {
-				out[n] = fwd.SecretFromString(v)
+				out[n] = model.SecretFromString(v)
 			}
 		}
 		return out, nil
@@ -81,12 +88,15 @@ func sourceSecrets(in editSourceInput, need ...string) (map[string]fwd.Secret, e
 	return out, nil
 }
 
-func editSource(ctx context.Context, s *fwd.Session, raw json.RawMessage) (result.Result, error) {
+func editSource(ctx context.Context, s session.Session, raw json.RawMessage) (result.Result, error) {
 	var in editSourceInput
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return result.Result{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
 	}
 	orgLevel := in.Object == "org_credential" || (in.Object == "vulnerability_scanner" && in.Action != "include")
+	if err := takesAction(in.Object, in.Action); err != nil {
+		return result.Result{}, err
+	}
 	if in.NetworkID == "" && !orgLevel {
 		return result.Result{}, fmt.Errorf("%w: network_id is required (only object org_credential and object vulnerability_scanner with an organization-level action take none)", ErrInvalidInput)
 	}
@@ -95,6 +105,7 @@ func editSource(ctx context.Context, s *fwd.Session, raw json.RawMessage) (resul
 	}
 	cx := result.Context{NetworkID: in.NetworkID, Scope: "account", State: "current"}
 	var plan *networkPlan
+	var probe merakiProbe
 	var err error
 	switch in.Object {
 	case "credential":
@@ -121,6 +132,8 @@ func editSource(ctx context.Context, s *fwd.Session, raw json.RawMessage) (resul
 		plan, err = planControllerSetup(ctx, s, in)
 	case "mist_setup":
 		plan, err = planMistSetup(ctx, s, in)
+	case "meraki_setup":
+		plan, probe, err = planMerakiSetup(ctx, s, in)
 	case "custom_command_group":
 		plan, err = planCustomCommandGroup(ctx, s, in)
 	case "discovery":
@@ -130,10 +143,17 @@ func editSource(ctx context.Context, s *fwd.Session, raw json.RawMessage) (resul
 	case "org_credential":
 		plan, err = planOrgCredential(ctx, s, in)
 	default:
-		return result.Result{}, fmt.Errorf("%w: object must be credential, jump_server, proxy, classic_device, endpoint, schedule, cloud_account, rapid7_source, tenable_source, vulnerability_scanner, org_credential, sase_setup, controller_setup, mist_setup, custom_command_group or discovery", ErrInvalidInput)
+		return result.Result{}, fmt.Errorf("%w: object must be credential, jump_server, proxy, classic_device, endpoint, schedule, cloud_account, rapid7_source, tenable_source, vulnerability_scanner, org_credential, sase_setup, controller_setup, mist_setup, meraki_setup, custom_command_group or discovery", ErrInvalidInput)
 	}
 	if err != nil {
+		var refused *merakiRefusal
+		if errors.As(err, &refused) && !in.Apply {
+			return merakiRefused(cx, in, refused)
+		}
 		return result.Result{}, err
+	}
+	if probe != nil && plan != nil && in.Apply {
+		return finishMerakiProbe(ctx, cx, plan, probe, in) // a test or a discovery is unknown unless Forward really ran it
 	}
 	return finishPlan(ctx, editSourceName, cx, plan, in.Object, in.Action, in.Apply, in.Confirm)
 }

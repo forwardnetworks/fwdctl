@@ -4,9 +4,9 @@ import (
 	"context"
 	"errors"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // changeInput is the selector the change skills share: a Predict change set, or two snapshots.
@@ -24,8 +24,8 @@ type changeInput struct {
 // resolvedChange is the before/after pair a change skill compares.
 type resolvedChange struct {
 	BeforeID string
-	Before   *forward.Snapshot
-	After    *forward.Snapshot
+	Before   *domain.Snapshot
+	After    *domain.Snapshot
 	Limits   []string
 }
 
@@ -33,7 +33,7 @@ var errNoSelector = errors.New("give change_set_id, or both before_snapshot_id a
 
 // resolveChange finds the before and after snapshots. After may be nil (no prediction yet) with a limit
 // saying why; the caller reports that as unknown, never as "no change".
-func resolveChange(ctx context.Context, s *fwd.Session, in changeInput) (resolvedChange, error) {
+func resolveChange(ctx context.Context, s session.Session, in changeInput) (resolvedChange, error) {
 	var rc resolvedChange
 	switch {
 	case in.ChangeSetID != "":

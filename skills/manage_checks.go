@@ -6,10 +6,11 @@ import (
 	"fmt"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/modelport"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const manageChecksName = "edit-checks"
@@ -36,7 +37,7 @@ type manageChecksInput struct {
 // manageChecks creates one check on a snapshot, or deactivates one. By default it is a dry run. A created check is local to its
 // snapshot unless persistent is stated, because a persistent check is inherited by every later snapshot and Predict run and
 // changes their verdicts. It never deactivates a snapshot's checks wholesale.
-func manageChecks(ctx context.Context, s *fwd.Session, raw json.RawMessage) (result.Result, error) {
+func manageChecks(ctx context.Context, s session.Session, raw json.RawMessage) (result.Result, error) {
 	var in manageChecksInput
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return result.Result{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
@@ -66,7 +67,7 @@ func manageChecks(ctx context.Context, s *fwd.Session, raw json.RawMessage) (res
 		return result.NewUnknown(manageChecksName, "There is no processed snapshot to put a check on", cx,
 			[]string{"no such snapshot (or none processed); nothing was changed"}, result.Options{NextActions: []string{"inspect-snapshots"}})
 	}
-	cx = fwd.Context(in.NetworkID, sn)
+	cx = modelport.SnapshotContext(in.NetworkID, sn)
 	if in.Action == "create" {
 		return createCheck(ctx, s, in, sn, cx)
 	}
@@ -76,7 +77,7 @@ func manageChecks(ctx context.Context, s *fwd.Session, raw json.RawMessage) (res
 	return deactivateCheck(ctx, s, in, sn, cx)
 }
 
-func createCheck(ctx context.Context, s *fwd.Session, in manageChecksInput, sn *forward.Snapshot, cx result.Context) (result.Result, error) {
+func createCheck(ctx context.Context, s session.Session, in manageChecksInput, sn *domain.Snapshot, cx result.Context) (result.Result, error) {
 	sid := string(sn.ID)
 	scope := "local to snapshot " + sid
 	if in.Persistent {
@@ -86,10 +87,10 @@ func createCheck(ctx context.Context, s *fwd.Session, in manageChecksInput, sn *
 	if ct, _ := in.Definition["checkType"].(string); ct != "" {
 		if f, ok := in.Definition["filters"]; ok {
 			raw, _ := json.Marshal(f)
-			canon := map[string]string{"reachability": forward.ChangeSetCheckReachability, "isolation": forward.ChangeSetCheckIsolation, "existential": forward.ChangeSetCheckExists}[strings.ToLower(ct)]
+			canon := map[string]string{"reachability": domain.ChangeSetCheckReachability, "isolation": domain.ChangeSetCheckIsolation, "existential": domain.ChangeSetCheckExists}[strings.ToLower(ct)]
 			if canon != "" {
 				rp, _ := in.Definition["returnPath"].(string)
-				if err := checkIntentFilters(forward.ChangeSetCheckDefinition{CheckType: canon, Filters: raw, ReturnPath: rp}); err != nil {
+				if err := checkIntentFilters(domain.ChangeSetCheckDefinition{CheckType: canon, Filters: raw, ReturnPath: rp}); err != nil {
 					return result.Result{}, err
 				}
 			}
@@ -98,7 +99,7 @@ func createCheck(ctx context.Context, s *fwd.Session, in manageChecksInput, sn *
 	// Forward refuses some combinations of name, note and tags with a 400 that only the apply would show (NewNetworkCheck, read from Forward's source on release/26.11.0-10 by the SDK): a
 	// predefined check takes no name; an NQE check takes a name only when it has params (and then needs one) and never a note or tags; tags are for existential, isolation and reachability
 	// checks only. Say so in the dry run, before anything is sent.
-	if err := forward.ValidateNewCheck(forward.NewCheck{Definition: in.Definition, Name: in.Name, Note: in.Note, Tags: in.Tags, Priority: in.Priority}); err != nil {
+	if err := domain.ValidateNewCheck(domain.NewCheck{Definition: in.Definition, Name: in.Name, Note: in.Note, Tags: in.Tags, Priority: in.Priority}); err != nil {
 		return result.Result{}, fmt.Errorf("%w: %s; nothing was sent to Forward", ErrInvalidInput, strings.TrimPrefix(err.Error(), "forward: "))
 	}
 	if in.Name != "" {
@@ -129,7 +130,7 @@ func createCheck(ctx context.Context, s *fwd.Session, in manageChecksInput, sn *
 			result.Deterministic, cx, result.Options{Mode: result.ModeDryRun, Changes: []result.Change{ch}, Evidence: ev(result.ModeDryRun, nil), NextActions: next,
 				Limits: []string{"the name, note and tags are checked against Forward's rules for the check type before anything is sent (rules read from Forward's source, not all confirmed on a live Forward); the definition itself is not validated until Forward evaluates it on apply"}})
 	}
-	nc := forward.NewCheck{Definition: in.Definition, Name: in.Name, Note: in.Note, Tags: in.Tags, Priority: in.Priority}
+	nc := domain.NewCheck{Definition: in.Definition, Name: in.Name, Note: in.Note, Tags: in.Tags, Priority: in.Priority}
 	d, err := s.CreateCheck(ctx, sid, nc, in.Persistent)
 	if err != nil {
 		return result.Result{}, fmt.Errorf("creating the check failed, nothing is known to have been created: %w", err)
@@ -149,10 +150,10 @@ func createCheck(ctx context.Context, s *fwd.Session, in manageChecksInput, sn *
 		result.Deterministic, cx, opts)
 }
 
-func deactivateCheck(ctx context.Context, s *fwd.Session, in manageChecksInput, sn *forward.Snapshot, cx result.Context) (result.Result, error) {
+func deactivateCheck(ctx context.Context, s session.Session, in manageChecksInput, sn *domain.Snapshot, cx result.Context) (result.Result, error) {
 	sid := string(sn.ID)
 	d, err := s.CheckDetail(ctx, sid, in.CheckID)
-	if fwd.NotFound(err) {
+	if session.NotFound(err) {
 		return result.NewUnknown(manageChecksName, fmt.Sprintf("Snapshot %s has no check %s; nothing was changed", sid, in.CheckID), cx,
 			[]string{"no such check on this snapshot (ids are matched exactly)"}, result.Options{NextActions: []string{"check-network-compliance"}})
 	}

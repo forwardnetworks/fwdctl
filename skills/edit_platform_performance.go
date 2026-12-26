@@ -7,18 +7,18 @@ import (
 	"strings"
 	"time"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
-	"github.com/forwardnetworks/forward-go-sdk/perfpayload"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
+	"github.com/forwardnetworks/forward-go-sdk/domain/perfpayload"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // planPerformance is edit-platform area performance, for a telemetry source other than Forward's own SNMP polling: disable turns that polling off for a network, and upload sends one batch of
 // device performance samples (interface counters, CPU, memory, uptime) as a collector. An upload cannot be deleted afterwards, so it is refused while Forward's own polling is still on, refuses
 // a device that already has performance rows unless the caller says it owns them, and needs confirm. The collector key (username:password, as Forward shows it once at registration) comes from
 // secret_file or secret_env, only when applying.
-func planPerformance(ctx context.Context, s *fwd.Session, in editPlatformInput) (*networkPlan, error) {
+func planPerformance(ctx context.Context, s session.Session, in editPlatformInput) (*networkPlan, error) {
 	switch in.Action {
 	case "disable":
 		return planPerformanceDisable(ctx, s, in)
@@ -28,7 +28,7 @@ func planPerformance(ctx context.Context, s *fwd.Session, in editPlatformInput) 
 	return nil, fmt.Errorf("%w: area performance takes action disable (turn Forward's own SNMP performance polling off for a network) or upload", ErrInvalidInput)
 }
 
-func planPerformanceDisable(ctx context.Context, s *fwd.Session, in editPlatformInput) (*networkPlan, error) {
+func planPerformanceDisable(ctx context.Context, s session.Session, in editPlatformInput) (*networkPlan, error) {
 	var def struct {
 		NetworkID string `json:"network_id"`
 	}
@@ -38,7 +38,7 @@ func planPerformanceDisable(ctx context.Context, s *fwd.Session, in editPlatform
 	if def.NetworkID == "" {
 		return nil, fmt.Errorf("%w: disable needs network_id", ErrInvalidInput)
 	}
-	cur, _, err := s.Client.Performance.Settings(ctx, def.NetworkID)
+	cur, _, err := s.API().Performance.Settings(ctx, def.NetworkID)
 	if err != nil {
 		return nil, err
 	}
@@ -53,11 +53,11 @@ func planPerformanceDisable(ctx context.Context, s *fwd.Session, in editPlatform
 	}
 	p.do = func(ctx context.Context) error {
 		off := false
-		_, _, err := s.Client.Performance.PatchSettings(ctx, def.NetworkID, forward.PerformanceSettingsPatch{Enabled: &off})
+		_, _, err := s.API().Performance.PatchSettings(ctx, def.NetworkID, domain.PerformanceSettingsPatch{Enabled: &off})
 		return err
 	}
 	p.verify = func(ctx context.Context) (bool, any, error) {
-		now, _, err := s.Client.Performance.Settings(ctx, def.NetworkID)
+		now, _, err := s.API().Performance.Settings(ctx, def.NetworkID)
 		if err != nil {
 			return false, nil, err
 		}
@@ -87,7 +87,7 @@ type perfDevice struct {
 	Interfaces    map[string]perfCounters `json:"interfaces"`
 }
 
-func planPerformanceUpload(ctx context.Context, s *fwd.Session, in editPlatformInput) (*networkPlan, error) {
+func planPerformanceUpload(ctx context.Context, s session.Session, in editPlatformInput) (*networkPlan, error) {
 	var def struct {
 		NetworkID string            `json:"network_id"`
 		Devices   []perfDevice      `json:"devices"`
@@ -124,7 +124,7 @@ func planPerformanceUpload(ctx context.Context, s *fwd.Session, in editPlatformI
 	if err := payload.Validate(); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
 	}
-	settings, _, err := s.Client.Performance.Settings(ctx, def.NetworkID)
+	settings, _, err := s.API().Performance.Settings(ctx, def.NetworkID)
 	if err != nil {
 		return nil, err
 	}
@@ -133,7 +133,7 @@ func planPerformanceUpload(ctx context.Context, s *fwd.Session, in editPlatformI
 	}
 	// which devices already hold rows (their own or another source's): the last 7 days
 	now := time.Now().UTC()
-	have, _, err := s.Client.Performance.DevicesWithData(ctx, def.NetworkID, forward.MetricQuery{StartTime: now.AddDate(0, 0, -7).Format(time.RFC3339), EndTime: now.Format(time.RFC3339)})
+	have, _, err := s.API().Performance.DevicesWithData(ctx, def.NetworkID, domain.MetricQuery{StartTime: now.AddDate(0, 0, -7).Format(time.RFC3339), EndTime: now.Format(time.RFC3339)})
 	if err != nil {
 		return nil, err
 	}
@@ -178,7 +178,7 @@ func planPerformanceUpload(ctx context.Context, s *fwd.Session, in editPlatformI
 		return p, nil
 	}
 	p.do = func(ctx context.Context) error {
-		sec, err := fwd.ReadSecret(in.SecretFile, in.SecretEnv)
+		sec, err := s.ReadSecret(in.SecretFile, in.SecretEnv)
 		if err != nil {
 			return err
 		}
@@ -188,12 +188,12 @@ func planPerformanceUpload(ctx context.Context, s *fwd.Session, in editPlatformI
 			return fmt.Errorf("%w: the collector key must be username:password", ErrInvalidInput)
 		}
 		send.Time = time.Now()
-		_, err = s.Client.Performance.UploadPayload(ctx, def.NetworkID, user, pass, send)
+		_, err = s.PerformanceUploadPayload(ctx, def.NetworkID, user, pass, send)
 		return err
 	}
 	p.verify = func(ctx context.Context) (bool, any, error) {
 		end := time.Now().UTC()
-		got, _, err := s.Client.Performance.DevicesWithData(ctx, def.NetworkID, forward.MetricQuery{StartTime: end.Add(-time.Hour).Format(time.RFC3339), EndTime: end.Add(time.Minute).Format(time.RFC3339)})
+		got, _, err := s.API().Performance.DevicesWithData(ctx, def.NetworkID, domain.MetricQuery{StartTime: end.Add(-time.Hour).Format(time.RFC3339), EndTime: end.Add(time.Minute).Format(time.RFC3339)})
 		if err != nil {
 			return false, nil, err
 		}

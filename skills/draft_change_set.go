@@ -3,17 +3,24 @@ package skills
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/netip"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
+	"time"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/modelport"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
+
+// draftCleanupTime bounds the delete of a draft that is not kept.
+const draftCleanupTime = 30 * time.Second
 
 const draftChangeSetName = "edit-change-set"
 
@@ -70,17 +77,20 @@ type draftAdvert struct {
 }
 
 // firewallActions are the rule actions Forward models (DeviceSecurityRuleAction; the SDK's SecurityAction* names).
-var firewallActions = map[string]bool{forward.SecurityActionPermit: true, forward.SecurityActionDeny: true, forward.SecurityActionDrop: true, forward.SecurityActionResetClient: true, forward.SecurityActionResetClientAndServer: true, forward.SecurityActionResetServer: true}
+var firewallActions = map[string]bool{domain.SecurityActionPermit: true, domain.SecurityActionDeny: true, domain.SecurityActionDrop: true, domain.SecurityActionResetClient: true, domain.SecurityActionResetClientAndServer: true, domain.SecurityActionResetServer: true}
+
+// maxBaseReads is how many other change sets on the base are asked for what a dry run checks; one whose reads fail is followed by the next.
+const maxBaseReads = 3
 
 // draftFirewallRule stages a firewall security rule change (PAN-OS and similar) in the change set: add a rule after a predecessor, or remove one by its id.
 type draftFirewallRule struct {
-	Op          string                          `json:"op"`
-	Device      string                          `json:"device"`
-	ScopeID     string                          `json:"scope_id"`
-	RulebaseID  string                          `json:"rulebase_id"`
-	Predecessor string                          `json:"predecessor"`
-	RuleID      string                          `json:"rule_id"`
-	Rule        *forward.SecurityRuleDefinition `json:"rule"`
+	Op          string                         `json:"op"`
+	Device      string                         `json:"device"`
+	ScopeID     string                         `json:"scope_id"`
+	RulebaseID  string                         `json:"rulebase_id"`
+	Predecessor string                         `json:"predecessor"`
+	RuleID      string                         `json:"rule_id"`
+	Rule        *domain.SecurityRuleDefinition `json:"rule"`
 }
 
 // draftLifecycle works on an EXISTING change set (change_set_id): rename or describe it, copy it, delete it, throw away one device's uncommitted edits, or restore an earlier version.
@@ -141,13 +151,16 @@ type draftChangeSetInput struct {
 // touched. It authors nothing: the commands are staged exactly as given. The draft is created, every command is validated,
 // and only a draft that validates is kept; otherwise it is deleted again. Running the prediction costs compute and leaves a
 // predicted snapshot no skill can delete, so it needs run as well as apply.
-func draftChangeSet(ctx context.Context, s *fwd.Session, raw json.RawMessage) (result.Result, error) {
+func draftChangeSet(ctx context.Context, s session.Session, raw json.RawMessage) (result.Result, error) {
 	var in draftChangeSetInput
 	if err := json.Unmarshal(raw, &in); err != nil {
 		if strings.Contains(err.Error(), "Specification") {
 			return result.Result{}, fmt.Errorf("%w: %v. In a firewall rule the address, user, application and service fields are OBJECTS, not lists: sourceAddresses and destinationAddresses {\"subnets\":[\"8.8.8.8/32\"]} (objects and groups by id; {} means any), sourceUsers, applications and services objects too ({} means any); sourceZones and destinationZones are plain lists (empty means any); action is DENY, DROP or PERMIT", ErrInvalidInput, err)
 		}
 		return result.Result{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
+	}
+	if err := unreadRuleMember(raw); err != nil {
+		return result.Result{}, err
 	}
 	if len(in.BulkDelete) > 0 {
 		return changeSetBulkDelete(ctx, s, in)
@@ -230,11 +243,17 @@ func draftChangeSet(ctx context.Context, s *fwd.Session, raw json.RawMessage) (r
 		case f.Op == "add" && (f.Rule == nil || strings.TrimSpace(f.Rule.Name) == "" || f.Rule.Action == ""):
 			return result.Result{}, fmt.Errorf("%w: firewall_rules[%d] (add) needs rule with name and action", ErrInvalidInput, i)
 		case (f.Op == "remove" || f.Op == "move" || f.Op == "discard" || f.Op == "edit") && f.RuleID == "":
-			return result.Result{}, fmt.Errorf("%w: firewall_rules[%d] (%s) needs rule_id (the rule's id, from inspect-device-files or a security rules diff)", ErrInvalidInput, i, f.Op)
+			return result.Result{}, fmt.Errorf("%w: firewall_rules[%d] (%s) needs rule_id (the rule's id, from verify-change view describe with device; Forward 26.12 sends the id in a place this version does not read yet, so there the list has names and no ids)", ErrInvalidInput, i, f.Op)
 		case f.Op == "edit" && (f.Rule == nil || strings.TrimSpace(f.Rule.Name) == "" || f.Rule.Action == ""):
 			return result.Result{}, fmt.Errorf("%w: firewall_rules[%d] (edit) needs rule: the rule's WHOLE new definition, with name and action", ErrInvalidInput, i)
 		case f.Op != "add" && f.Op != "remove" && f.Op != "edit" && f.Op != "move" && f.Op != "discard":
 			return result.Result{}, fmt.Errorf("%w: firewall_rules[%d].op must be add, remove, edit, move or discard", ErrInvalidInput, i)
+		case unusedField(f) != "":
+			return result.Result{}, fmt.Errorf("%w: firewall_rules[%d] (%s) does not take %s", ErrInvalidInput, i, f.Op, unusedField(f))
+		case slices.ContainsFunc(in.Devices, func(d draftDevice) bool { return strings.EqualFold(d.Device, f.Device) }): // Forward ignores the case of a device name
+			return result.Result{}, fmt.Errorf("%w: firewall_rules[%d]: %s is in devices too, and Forward takes either commands or a configuration or firewall rules for a device in one change set, so nothing was created. Put one of them in another change set", ErrInvalidInput, i, f.Device)
+		case nameless(f) != "":
+			return result.Result{}, fmt.Errorf("%w: firewall_rules[%d]: one of its %s has no name", ErrInvalidInput, i, nameless(f))
 		}
 		if f.Rule != nil && f.Rule.Action != "" {
 			a := strings.ToUpper(strings.TrimSpace(f.Rule.Action))
@@ -248,9 +267,6 @@ func draftChangeSet(ctx context.Context, s *fwd.Session, raw json.RawMessage) (r
 		}
 		touched[f.Device] = true
 	}
-	if in.Run && !in.Apply {
-		return result.Result{}, fmt.Errorf("%w: run needs apply", ErrInvalidInput)
-	}
 	cx := result.Context{NetworkID: in.NetworkID, State: "current"}
 	sn, err := resolveSnapshot(ctx, s, in.NetworkID, in.SnapshotID)
 	if err != nil {
@@ -260,8 +276,8 @@ func draftChangeSet(ctx context.Context, s *fwd.Session, raw json.RawMessage) (r
 		return result.NewUnknown(draftChangeSetName, "There is no processed snapshot to base a change set on", cx,
 			[]string{"no such snapshot (or none processed); nothing was created"}, result.Options{NextActions: []string{"inspect-snapshots"}})
 	}
-	cx = fwd.Context(in.NetworkID, sn)
-	if !fwd.IsReady(sn) {
+	cx = modelport.SnapshotContext(in.NetworkID, sn)
+	if !session.IsReady(sn) {
 		return result.NewUnknown(draftChangeSetName, fmt.Sprintf("Base snapshot %s is %s, not PROCESSED: nothing was created", sn.ID, sn.State), cx,
 			[]string{"a change set created on a snapshot that is still processing is staged and reports success but never produces a predicted snapshot; wait for PROCESSED (fwdctl wait snapshot, or inspect-snapshots) and run this again"}, result.Options{NextActions: []string{"inspect-snapshots"}})
 	}
@@ -272,6 +288,9 @@ func draftChangeSet(ctx context.Context, s *fwd.Session, raw json.RawMessage) (r
 		if r, ok := denialResult(draftChangeSetName, lerr, cx, "listing the network's change sets (the check before creating one)"); ok {
 			return r, nil
 		}
+		// an unread list does not show that the name is free, so nothing is created
+		return result.NewUnknown(draftChangeSetName, fmt.Sprintf("The network's change sets could not be listed, so the duplicate-name check could not run: whether %q on snapshot %s already exists is unknown, and nothing was created", in.Name, base), cx,
+			[]string{"listing the change sets failed: " + lerr.Error(), "nothing was changed; running this again is safe"}, result.Options{NextActions: []string{"verify-change"}})
 	}
 	var limits []string
 	if missing, checked := missingSnapshotDevices(ctx, s, in.NetworkID, base, devicesOf(touched)); len(missing) > 0 {
@@ -279,13 +298,11 @@ func draftChangeSet(ctx context.Context, s *fwd.Session, raw json.RawMessage) (r
 	} else if !checked {
 		limits = append(limits, "whether the named devices exist in the base snapshot could not be checked")
 	}
-	if lerr == nil {
-		for _, c := range list {
-			if c.Name == in.Name && string(c.SnapshotID) == base {
-				return result.NewUnknown(draftChangeSetName, fmt.Sprintf("A change set named %q on snapshot %s already exists (id %s); nothing was created", in.Name, base, c.ID), cx,
-					[]string{"an existing change set with this name and base was left alone; review it, or pick another name"}, result.Options{NextActions: []string{"verify-change"},
-						Evidence: []result.Evidence{result.NewEvidence(result.EvPredict, "draftChangeSet", cx.SnapshotID, map[string]any{"refused": "name_exists", "name": in.Name, "base_snapshot_id": base, "existing_change_set_id": string(c.ID)}, "a change set with this name and base already exists; nothing was created")}})
-			}
+	for _, c := range list {
+		if c.Name == in.Name && string(c.SnapshotID) == base {
+			return result.NewUnknown(draftChangeSetName, fmt.Sprintf("A change set named %q on snapshot %s already exists (id %s); nothing was created", in.Name, base, c.ID), cx,
+				[]string{"an existing change set with this name and base was left alone; review it, or pick another name"}, result.Options{NextActions: []string{"verify-change"},
+					Evidence: []result.Evidence{result.NewEvidence(result.EvPredict, "draftChangeSet", cx.SnapshotID, map[string]any{"refused": "name_exists", "name": in.Name, "base_snapshot_id": base, "existing_change_set_id": string(c.ID)}, "a change set with this name and base already exists; nothing was created")}})
 		}
 	}
 	// after the name check, so a refused name pays for no address read
@@ -300,6 +317,9 @@ func draftChangeSet(ctx context.Context, s *fwd.Session, raw json.RawMessage) (r
 		devices = append(devices, d)
 	}
 	plan := map[string]any{"name": in.Name, "base_snapshot_id": base, "devices": devices, "cli_devices": len(in.Devices), "bgp_advertisements": len(in.BGP), "firewall_rules": len(in.Firewall), "run_prediction": in.Run}
+	if len(in.Firewall) > 0 {
+		plan["firewall_rule_changes"] = plannedRules(in.Firewall)
+	}
 	if len(collectedPeers) > 0 {
 		plan["collected_external_peers"] = collectedPeers
 	}
@@ -308,6 +328,67 @@ func draftChangeSet(ctx context.Context, s *fwd.Session, raw json.RawMessage) (r
 	}
 	if len(readyRows) > 0 {
 		plan["bgp_readiness"] = readyRows
+	}
+	var notChecked []string
+	if len(in.Firewall) > 0 {
+		// the rulebases are read through a change set, so before there is a draft only one that is already on this base can show them.
+		// Forward answers from that base snapshot: what the other change set edits does not change its rulebases or services
+		unchecked := "no other change set on this base snapshot shows the firewall's rulebases"
+		lists, whyServices := serviceLists(in.Firewall), "no other change set on this base snapshot shows the firewall's services"
+		tried := 0
+		for _, c := range list {
+			if string(c.SnapshotID) != base {
+				continue
+			}
+			if tried++; tried > maxBaseReads || (unchecked == "" && len(lists) == 0) {
+				break
+			}
+			if unchecked != "" {
+				targets, notes, terr := firewallTargets(ctx, s, in.NetworkID, string(c.ID), in.Firewall)
+				switch {
+				case errors.Is(terr, errRulebaseRefused):
+					return result.Result{}, fmt.Errorf("%w: %v (nothing was created)", ErrInvalidInput, terr)
+				case terr != nil:
+					unchecked = terr.Error()
+				default:
+					unchecked, plan["firewall_rulebases"] = "", targetRows(in.Firewall, targets)
+					if !in.Apply { // an apply reads them again from its own draft and says it then
+						limits = append(limits, notes...)
+						limits = append(limits, fmt.Sprintf("the firewall's rulebases were read through change set %s, which is on the same base snapshot; apply reads them again from its own draft", c.ID))
+					}
+				}
+			}
+			missing, left, serr := unknownServices(ctx, s, in.NetworkID, string(c.ID), in.Firewall, lists)
+			if len(missing) > 0 {
+				return result.Result{}, fmt.Errorf("%w: %s (nothing was created). verify-change view objects with object_kind service-objects or service-groups lists those the firewall has", ErrInvalidInput, strings.Join(missing, "; "))
+			}
+			if lists = left; serr != nil {
+				whyServices = serr.Error()
+			}
+		}
+		if ids := ruleReferences(in.Firewall)[identities]; len(ids) > 0 {
+			limits = append(limits, "Forward takes the identity references "+strings.Join(ids, ", ")+" as they are: a wrong one is never reported")
+		}
+		if unchecked != "" && !in.Apply {
+			limits = append(limits, "the rulebase of the firewall rules is not checked until apply ("+unchecked+"): apply reads the editable one, and deletes the draft when the rules cannot go there")
+		}
+		if !in.Apply {
+			if unchecked != "" {
+				notChecked = append(notChecked, "which rulebase the rules go to")
+			}
+			if names := servicesIn(in.Firewall, lists); len(names) > 0 {
+				notChecked = append(notChecked, "that the firewall has the services "+strings.Join(names, ", "))
+				limits = append(limits, "services that the rules name were not looked up ("+whyServices+"): Forward refuses one that the firewall does not have, and the draft is then deleted")
+			}
+			if others := otherReferences(in.Firewall); len(others) > 0 {
+				notChecked = append(notChecked, "that the firewall has the "+strings.Join(others, "; "))
+				limits = append(limits, "of what the rules name only services are looked up; the rest was not looked up: Forward refuses a name that the firewall does not have, and the draft is then deleted. verify-change view objects with object_kind lists the address, application, user and URL objects and groups")
+			}
+			if ids := ruleIDs(in.Firewall); len(ids) > 0 {
+				notChecked = append(notChecked, "that the rules "+strings.Join(ids, ", ")+" exist")
+				limits = append(limits, "the rule ids were not looked up: verify-change view describe with device lists a firewall's rules with their ids and names; read there which rule an id is before this is approved (Forward 26.12 sends the id in a place this version does not read yet, so there the list has names and no ids). Forward refuses an id that it does not have, and the draft is then deleted")
+			}
+		}
 	}
 	ch := result.Change{Action: "create_change_set", Target: fmt.Sprintf("network %s, base snapshot %s", in.NetworkID, base), After: plan, Reversible: true,
 		Undo: "delete the draft change set (nothing reaches a device)"}
@@ -341,8 +422,20 @@ func draftChangeSet(ctx context.Context, s *fwd.Session, raw json.RawMessage) (r
 		limits = append(limits, "a CLI `neighbor ... shutdown` (or `no neighbor`) depends on who the peer is. For a peer OUTSIDE the snapshot (an ISP Forward does not collect) the session is removed but the routes learned from it stay in the prediction (they are seeded from the collected received routes), so a de-peering what-if shows no impact: model that loss with a bgp_advertisements withdraw. For a peer that is a collected device in the snapshot the routes learned from it were removed in the prediction (seen once on one lab, matching the applied change). inspect-inventory kind ip_owner tells which case a neighbor address is")
 	}
 	if !in.Apply {
-		return result.Build(draftChangeSetName, result.OK, fmt.Sprintf("Dry run: would create change set %q on snapshot %s editing %d device(s), validate the commands and stage them. Nothing reaches a device; nothing was created. Run again with apply=true (and run=true to also predict it)", in.Name, base, len(devices)),
-			result.Deterministic, cx, result.Options{Mode: result.ModeDryRun, Changes: []result.Change{ch}, Evidence: ev(result.ModeDryRun, nil), NextActions: []string{"verify-change"},
+		then, again := "stage them", "apply=true (and run=true to also predict it)"
+		changes := []result.Change{ch}
+		if in.Run { // the plan is made with the input that will be applied, run included
+			then, again = "stage them, then commit it and start a prediction", "apply=true"
+			changes = append(changes, result.Change{Action: "run_prediction", Target: fmt.Sprintf("change set %q", in.Name), After: "a predicted snapshot", Reversible: false})
+			limits = append(limits, predictedSnapshotStays)
+		}
+		unread := "Dry run: would"
+		if len(notChecked) > 0 { // first, so that a reader who stops there still sees it
+			unread = "Dry run, NOT checked: " + strings.Join(notChecked, "; ") + ". It would"
+		}
+		finding := fmt.Sprintf("%s create change set %q on snapshot %s editing %d device(s), validate the commands and %s. Nothing reaches a device; nothing was created. Run again with %s", unread, in.Name, base, len(devices), then, again)
+		return result.Build(draftChangeSetName, result.OK, finding,
+			result.Deterministic, cx, result.Options{Mode: result.ModeDryRun, Changes: changes, Evidence: ev(result.ModeDryRun, nil), NextActions: []string{"verify-change"},
 				Limits: append(limits, "the commands are not validated until the draft exists, so this dry run cannot say they parse", "the licence and the permission to list change sets were checked, and the named devices were looked up in the base snapshot; the staging itself is not tried")})
 	}
 	cs, err := s.CreateChangeSet(ctx, in.NetworkID, in.Name, in.Description, base)
@@ -355,18 +448,25 @@ func draftChangeSet(ctx context.Context, s *fwd.Session, raw json.RawMessage) (r
 	ch.Undo = fmt.Sprintf("delete change set %s (nothing reaches a device)", csID)
 	changes := []result.Change{ch}
 	rollback := func(why string, detail map[string]any) (result.Result, error) {
-		derr := s.DeleteChangeSet(ctx, in.NetworkID, csID)
+		// the draft goes even when the caller's time is up: that may be why we are here
+		dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), draftCleanupTime)
+		defer cancel()
+		derr := s.DeleteChangeSet(dctx, in.NetworkID, csID)
+		finding := "The change set was not kept: " + why
 		limits := []string{why}
 		if derr != nil {
+			finding = fmt.Sprintf("The change failed and its draft, change set %s, could NOT be deleted: %s", csID, why)
 			limits = append(limits, fmt.Sprintf("the draft %s could NOT be deleted and still exists: %v", csID, derr))
 		} else {
 			changes = append(changes, result.Change{Action: "delete_change_set", Target: "change set " + csID, Applied: true, Reversible: false})
 		}
 		detail["change_set_id"] = csID
 		detail["draft_deleted"] = derr == nil
-		return result.Build(draftChangeSetName, result.Failed, "The change set was not kept: "+why, result.Deterministic, cx,
+		return result.Build(draftChangeSetName, result.Failed, finding, result.Deterministic, cx,
 			result.Options{Mode: result.ModeApplied, Changes: changes, Evidence: ev(result.ModeApplied, detail), Limits: limits, NextActions: []string{"verify-change"}})
 	}
+	var unmodelled []string // lines kept although Forward calls them UNSUPPORTED
+	var unmodelledRows []map[string]any
 	for _, d := range in.Devices {
 		if d.Config != "" {
 			continue // a whole configuration is stored as given and not validated by Forward
@@ -376,11 +476,31 @@ func draftChangeSet(ctx context.Context, s *fwd.Session, raw json.RawMessage) (r
 			return rollback(fmt.Sprintf("the commands for %s could not be validated: %v", d.Device, verr), map[string]any{"device": d.Device})
 		}
 		if len(errs) > 0 {
+			for i := range errs { // the parser's message can repeat the line
+				errs[i].ErrorMsg, _ = redact(errs[i].ErrorMsg)
+			}
 			rows := make([]map[string]any, 0, len(errs))
+			lines := strings.Split(d.Commands, "\n")
+			refused := false
 			for _, e := range errs {
 				rows = append(rows, map[string]any{"line": e.LineNumber, "type": e.ErrorType, "message": e.ErrorMsg})
+				refused = refused || e.ErrorType != "UNSUPPORTED"
 			}
-			lines := strings.Split(d.Commands, "\n")
+			if !refused {
+				for i, e := range errs {
+					text, applied := "", "not sent"
+					if e.LineNumber >= 1 && e.LineNumber <= len(lines) {
+						text, _ = redact(strings.TrimSpace(lines[e.LineNumber-1]))
+					}
+					if e.Applied != nil {
+						applied = fmt.Sprint(*e.Applied)
+					}
+					rows[i]["device"], rows[i]["command"], rows[i]["applied"] = d.Device, text, applied
+					unmodelled = append(unmodelled, fmt.Sprintf("%s line %d: %q (%s applied=%s)", d.Device, e.LineNumber, text, e.ErrorMsg, applied))
+				}
+				unmodelledRows = append(unmodelledRows, rows...)
+				continue
+			}
 			var named []string
 			for i, e := range errs {
 				if i == 3 {
@@ -389,7 +509,7 @@ func draftChangeSet(ctx context.Context, s *fwd.Session, raw json.RawMessage) (r
 				}
 				text := ""
 				if e.LineNumber >= 1 && e.LineNumber <= len(lines) {
-					text = strings.TrimSpace(lines[e.LineNumber-1])
+					text, _ = redact(strings.TrimSpace(lines[e.LineNumber-1]))
 				}
 				named = append(named, fmt.Sprintf("line %d: %q (%s)", e.LineNumber, text, firstNonEmpty(e.ErrorMsg, e.ErrorType)))
 			}
@@ -398,7 +518,7 @@ func draftChangeSet(ctx context.Context, s *fwd.Session, raw json.RawMessage) (r
 	}
 	for _, d := range in.Devices {
 		if d.Config != "" {
-			if _, err := s.Client.Predict.SaveDeviceConfig(ctx, in.NetworkID, csID, d.Device, d.Config); err != nil {
+			if _, err := s.API().Predict.SaveDeviceConfig(ctx, in.NetworkID, csID, d.Device, d.Config); err != nil {
 				return rollback(fmt.Sprintf("saving the configuration of %s failed: %v", d.Device, err), map[string]any{"device": d.Device})
 			}
 			continue
@@ -407,17 +527,17 @@ func draftChangeSet(ctx context.Context, s *fwd.Session, raw json.RawMessage) (r
 			return rollback(fmt.Sprintf("staging the commands for %s failed: %v", d.Device, err), map[string]any{"device": d.Device})
 		}
 	}
-	byDev := map[string][]forward.BGPAdvertisement{}
-	keysDev := map[string]map[string][]forward.BGPAdvertisementKey{} // action -> device -> keys
+	byDev := map[string][]domain.BGPAdvertisement{}
+	keysDev := map[string]map[string][]domain.BGPAdvertisementKey{} // action -> device -> keys
 	for _, a := range in.BGP {
 		if a.Action == "withdraw" || a.Action == "restore" {
 			if keysDev[a.Action] == nil {
-				keysDev[a.Action] = map[string][]forward.BGPAdvertisementKey{}
+				keysDev[a.Action] = map[string][]domain.BGPAdvertisementKey{}
 			}
-			keysDev[a.Action][a.Device] = append(keysDev[a.Action][a.Device], forward.BGPAdvertisementKey{VRF: firstNonEmpty(a.VRF, "default"), ExternalPeer: a.ExternalPeer, Prefix: a.Prefix})
+			keysDev[a.Action][a.Device] = append(keysDev[a.Action][a.Device], domain.BGPAdvertisementKey{VRF: firstNonEmpty(a.VRF, "default"), ExternalPeer: a.ExternalPeer, Prefix: a.Prefix})
 			continue
 		}
-		byDev[a.Device] = append(byDev[a.Device], forward.BGPAdvertisement{Device: a.Device, VRF: a.VRF, ExternalPeer: a.ExternalPeer, Prefix: a.Prefix, NextHop: a.NextHop,
+		byDev[a.Device] = append(byDev[a.Device], domain.BGPAdvertisement{Device: a.Device, VRF: a.VRF, ExternalPeer: a.ExternalPeer, Prefix: a.Prefix, NextHop: a.NextHop,
 			Type: a.Type, Origin: a.Origin, LocalPref: a.LocalPref, ASPath: a.ASPath, MED: a.MED, Communities: a.Communities})
 	}
 	for dev, ads := range byDev {
@@ -426,29 +546,40 @@ func draftChangeSet(ctx context.Context, s *fwd.Session, raw json.RawMessage) (r
 		}
 	}
 	for dev, keys := range keysDev["withdraw"] {
-		if _, err := s.Client.Predict.WithdrawBGPAdvertisements(ctx, in.NetworkID, csID, dev, keys); err != nil {
+		if _, err := s.API().Predict.WithdrawBGPAdvertisements(ctx, in.NetworkID, csID, dev, keys); err != nil {
 			return rollback(fmt.Sprintf("staging the BGP withdrawals for %s failed: %v", dev, err), map[string]any{"device": dev})
 		}
 	}
 	for dev, keys := range keysDev["restore"] {
-		if _, err := s.Client.Predict.RestoreBGPAdvertisements(ctx, in.NetworkID, csID, dev, keys); err != nil {
+		if _, err := s.API().Predict.RestoreBGPAdvertisements(ctx, in.NetworkID, csID, dev, keys); err != nil {
 			return rollback(fmt.Sprintf("restoring the BGP advertisements for %s failed: %v", dev, err), map[string]any{"device": dev})
 		}
 	}
-	for _, f := range in.Firewall {
-		scope, rb := firstNonEmpty(f.ScopeID, forward.FirewallScopeLocal), firstNonEmpty(f.RulebaseID, forward.FirewallRulebasePrimary)
+	var targets []rulebaseKey
+	if len(in.Firewall) > 0 {
+		var notes []string
+		var terr error
+		delete(plan, "firewall_rulebases") // what another change set showed is not what this draft has
+		if targets, notes, terr = firewallTargets(ctx, s, in.NetworkID, csID, in.Firewall); terr != nil {
+			return rollback("no firewall rule was staged: "+terr.Error(), map[string]any{})
+		}
+		limits = append(limits, notes...)
+		plan["firewall_rulebases"] = targetRows(in.Firewall, targets)
+	}
+	for i, f := range in.Firewall {
+		scope, rb := targets[i].scope, targets[i].rulebase
 		var ferr error
 		switch f.Op {
 		case "add":
-			_, ferr = s.Client.Predict.AddSecurityRule(ctx, in.NetworkID, csID, f.Device, scope, rb, forward.NewSecurityRule{Predecessor: f.Predecessor, Definition: *f.Rule})
+			_, ferr = s.API().Predict.AddSecurityRule(ctx, in.NetworkID, csID, f.Device, scope, rb, domain.NewSecurityRule{Predecessor: f.Predecessor, Definition: *f.Rule})
 		case "edit":
-			_, ferr = s.Client.Predict.EditSecurityRule(ctx, in.NetworkID, csID, f.Device, scope, rb, f.RuleID, *f.Rule)
+			_, ferr = s.API().Predict.EditSecurityRule(ctx, in.NetworkID, csID, f.Device, scope, rb, f.RuleID, *f.Rule)
 		case "move":
-			_, ferr = s.Client.Predict.MoveSecurityRule(ctx, in.NetworkID, csID, f.Device, scope, rb, f.RuleID, f.Predecessor)
+			_, ferr = s.API().Predict.MoveSecurityRule(ctx, in.NetworkID, csID, f.Device, scope, rb, f.RuleID, f.Predecessor)
 		case "discard":
-			_, ferr = s.Client.Predict.DiscardSecurityRuleChange(ctx, in.NetworkID, csID, f.Device, scope, rb, f.RuleID)
+			_, ferr = s.API().Predict.DiscardSecurityRuleChange(ctx, in.NetworkID, csID, f.Device, scope, rb, f.RuleID)
 		default:
-			_, ferr = s.Client.Predict.RemoveSecurityRule(ctx, in.NetworkID, csID, f.Device, scope, rb, f.RuleID)
+			_, ferr = s.API().Predict.RemoveSecurityRule(ctx, in.NetworkID, csID, f.Device, scope, rb, f.RuleID)
 		}
 		if ferr != nil {
 			return rollback(fmt.Sprintf("staging the firewall rule change (%s) for %s failed: %v", f.Op, f.Device, ferr), map[string]any{"device": f.Device})
@@ -471,7 +602,11 @@ func draftChangeSet(ctx context.Context, s *fwd.Session, raw json.RawMessage) (r
 		}
 		extra["firewall_rules_diff"] = diffs
 	}
-	finding := fmt.Sprintf("Created change set %q (id %s) on snapshot %s editing %d device(s); commands validated and staged, nothing reached a device", in.Name, csID, base, len(devices))
+	staged := "commands validated and staged"
+	if len(unmodelled) > 0 {
+		staged = fmt.Sprintf("commands staged, but whether %d line(s) Forward calls UNSUPPORTED take effect is not known: %s", len(unmodelled), strings.Join(unmodelled, "; "))
+	}
+	finding := fmt.Sprintf("Created change set %q (id %s) on snapshot %s editing %d device(s); %s, nothing reached a device", in.Name, csID, base, len(devices), staged)
 	for _, a := range in.BGP {
 		if a.Action == "withdraw" {
 			finding += "; a withdraw only changes the prediction for a peer outside the snapshot (a peer that is itself a collected device needs none, and a withdraw from it changes nothing)"
@@ -490,7 +625,7 @@ func draftChangeSet(ctx context.Context, s *fwd.Session, raw json.RawMessage) (r
 			switch {
 			case run.ID != "" && strings.EqualFold(run.State, "FAILED"), run.ID != "" && (strings.EqualFold(run.State, "CANCELED") || strings.EqualFold(run.State, "TIMED_OUT")):
 				extra["predicted_snapshot_id"] = run.ID
-				finding += fmt.Sprintf("; the prediction was started but snapshot %s ended %s (no result): read why with inspect-snapshots, then run the change set again", run.ID, strings.ToUpper(run.State))
+				finding += fmt.Sprintf("; the prediction was started but snapshot %s ended %s (no result): Forward stores no reason for it. inspect-snapshots with snapshot_id %s shows the stage it stopped at, and the exceptions when this login may read them; otherwise only the Forward server's log has the reason. Check the change set (verify-change view describe) before running it again", run.ID, strings.ToUpper(run.State), run.ID)
 			case run.ID != "":
 				extra["predicted_snapshot_id"], extra["predicted_snapshot_state"] = run.ID, run.State
 				finding += "; processing: " + s.Processing(ctx, run.ID).Line()
@@ -505,14 +640,26 @@ func draftChangeSet(ctx context.Context, s *fwd.Session, raw json.RawMessage) (r
 			if run.FirstFailed {
 				finding += " (the wait first read FAILED and a re-read found it PROCESSED)"
 			}
-			limits = append(limits, "the predicted snapshot stays after the draft is removed; edit-snapshot action delete (confirm = the snapshot id) is the way to remove it, and Forward decides whether it allows it (not verified for a predicted snapshot)")
+			limits = append(limits, predictedSnapshotStays)
 		}
 	} else {
 		limits = append(limits, "the change was not predicted (run=false), so its effect is not measured")
 	}
-	return result.Build(draftChangeSetName, result.OK, finding, result.Deterministic, cx,
+	status, confidence := result.OK, result.Deterministic
+	if len(unmodelled) > 0 {
+		status, confidence = result.Unknown, result.NoBasis
+		extra["unsupported_lines"] = unmodelledRows
+		for _, l := range unmodelled {
+			limits = append(limits, "UNSUPPORTED: "+l)
+		}
+		limits = append(limits, "Predict does not say it models these lines, and applied=false has been wrong for a `no` line: check the predicted configuration and routes (run=true, then inspect-device-files or compare-device-config on the predicted snapshot) before relying on the prediction")
+	}
+	return result.Build(draftChangeSetName, status, finding, confidence, cx,
 		result.Options{Mode: result.ModeApplied, Changes: changes, Evidence: ev(result.ModeApplied, extra), Limits: limits, NextActions: []string{"verify-change"}})
 }
+
+// predictedSnapshotStays is what cannot be undone about a prediction; the plan and the result both say it.
+const predictedSnapshotStays = "the predicted snapshot stays after the draft is removed; edit-snapshot action delete (confirm = the snapshot id) is the way to remove it, and Forward decides whether it allows it (not verified for a predicted snapshot)"
 
 // neighborShutdown matches a BGP neighbor shut down or removed in CLI text (IOS, EOS, NX-OS style).
 var neighborShutdown = regexp.MustCompile(`(?im)^\s*(neighbor\s+\S+\s+shutdown\b|no\s+neighbor\b)`)
@@ -530,7 +677,7 @@ func devicesOf(set map[string]bool) []string {
 const maxDeviceExistenceChecks = 20
 
 // missingSnapshotDevices returns the devices not found in the snapshot, by an exact-name lookup each. checked is false when the lookups could not be made (or there were too many): then nothing is claimed.
-func missingSnapshotDevices(ctx context.Context, s *fwd.Session, networkID, snapshotID string, names []string) (missing []string, checked bool) {
+func missingSnapshotDevices(ctx context.Context, s session.Session, networkID, snapshotID string, names []string) (missing []string, checked bool) {
 	if len(names) == 0 || len(names) > maxDeviceExistenceChecks {
 		return nil, false
 	}
@@ -551,7 +698,7 @@ func missingSnapshotDevices(ctx context.Context, s *fwd.Session, networkID, snap
 // the base snapshot, on a dry run and on apply. Forward's withdraw and inject model a peer OUTSIDE the snapshot: a key whose peer is an interface of a collected
 // device changed nothing in the prediction (seen live for a withdraw). A hit is a warning naming the owning device and interface, not a refusal; a peer that could
 // not be checked (not an IP, IPv6, a failed read or an address class that could not be read) says so, never a pass.
-func collectedBGPPeers(ctx context.Context, s *fwd.Session, networkID, snapshotID string, ads []draftAdvert) (hits []map[string]any, limits []string) {
+func collectedBGPPeers(ctx context.Context, s session.Session, networkID, snapshotID string, ads []draftAdvert) (hits []map[string]any, limits []string) {
 	peers := map[int]netip.Addr{}
 	var v6 []string
 	for i, a := range ads {
@@ -615,7 +762,7 @@ const maxReceivedKeyChecks = 20
 // ignored by Forward, so the prediction changes nothing; an inject or modify whose peer type differs from the received row's is added beside it instead of
 // replacing it. Both are warnings. A read that fails, or an entry past the bound, says it was not checked. Seen live: the read returns a host route bare
 // (10.0.0.2, not 10.0.0.2/32) and answers on platforms with no Adj-RIB-In in NQE.
-func receivedKeyCheck(ctx context.Context, s *fwd.Session, networkID, snapshotID string, ads []draftAdvert) (rows []map[string]any, limits []string) {
+func receivedKeyCheck(ctx context.Context, s session.Session, networkID, snapshotID string, ads []draftAdvert) (rows []map[string]any, limits []string) {
 	checked := 0
 	var skipped []int
 	for i, a := range ads {
@@ -634,7 +781,7 @@ func receivedKeyCheck(ctx context.Context, s *fwd.Session, networkID, snapshotID
 		}
 		checked++
 		vrf := firstNonEmpty(a.VRF, "default")
-		got, _, err := s.Client.Devices.BGPAdvertisements(ctx, networkID, a.Device, snapshotID, vrf, a.Prefix)
+		got, _, err := s.API().Devices.BGPAdvertisements(ctx, networkID, a.Device, snapshotID, vrf, a.Prefix)
 		row := map[string]any{"index": i, "action": action, "device": a.Device, "vrf": vrf, "prefix": a.Prefix, "external_peer": peer.String()}
 		if err != nil {
 			row["checked"] = false
@@ -642,7 +789,7 @@ func receivedKeyCheck(ctx context.Context, s *fwd.Session, networkID, snapshotID
 			limits = append(limits, fmt.Sprintf("bgp_advertisements[%d] (%s): the received advertisements of %s for %s in VRF %s could not be read (%v), so whether this key matches one was not checked", i, action, a.Device, a.Prefix, vrf, err))
 			continue
 		}
-		var match *forward.BGPAdvertisement
+		var match *domain.BGPAdvertisement
 		for j := range got {
 			if p, e := netip.ParseAddr(got[j].ExternalPeer); e == nil && p.Unmap() == peer.Unmap() && samePrefix(got[j].Prefix, a.Prefix) {
 				match = &got[j]
@@ -709,7 +856,7 @@ const maxReadinessDevices = 20
 // device's key in the base snapshot (then the snapshot has the routes and the current setting is only noted). Whatever could not be read (the
 // SDK's Unknown: a property, a refused read, a device with no classic collection source) is "not checked", never ready. Confirmed live on 26.11
 // (SDK v0.8.32, reasons per Unknown entry from v0.8.34): flags and device settings read; an unknown device reads Unknown collection-source:NAME.
-func bgpDeviceReadiness(ctx context.Context, s *fwd.Session, networkID string, ads []draftAdvert, keyRows []map[string]any) (rows []map[string]any, limits []string) {
+func bgpDeviceReadiness(ctx context.Context, s session.Session, networkID string, ads []draftAdvert, keyRows []map[string]any) (rows []map[string]any, limits []string) {
 	matched := map[string]bool{}
 	for _, k := range keyRows {
 		if m, _ := k["matched"].(bool); m {
@@ -733,7 +880,7 @@ func bgpDeviceReadiness(ctx context.Context, s *fwd.Session, networkID string, a
 	for _, o := range cut {
 		limits = append(limits, "BGP readiness: "+o.Text())
 	}
-	reports, _, err := s.Client.Predict.BGPAdvertisementReadinessFor(ctx, networkID, devices)
+	reports, _, err := s.PredictBGPAdvertisementReadinessFor(ctx, networkID, devices)
 	if err != nil || len(reports) != len(devices) {
 		why := fmt.Sprintf("%d answer(s) for %d device(s)", len(reports), len(devices))
 		if err != nil {

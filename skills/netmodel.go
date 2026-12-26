@@ -9,8 +9,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // Queries over Forward's network model that several skills share. Their field names are Forward's (checked against its schema and run on a real network).
@@ -52,7 +52,7 @@ foreach instance in device.networkInstances
 foreach protocol in instance.protocols
 where isPresent(protocol.bgp)
 foreach n in protocol.bgp.neighbors
-select {device: device.name, vrf: instance.name, peer: n.neighborAddress, peerAS: n.peerAS, localAS: n.localAS, state: n.sessionState, peerDevice: n.peerDeviceName, description: n.description, advertised: n.statistics?.advertisedPrefixes, received: n.statistics?.receivedPrefixes}`
+select {device: device.name, vrf: instance.name, peer: n.neighborAddress, peerAS: n.peerAS, localAS: n.localAS, state: n.sessionState, peerDevice: n.peerDeviceName, description: n.description, advertised: n.statistics?.advertisedPrefixes, received: n.statistics?.receivedPrefixes, peerType: n.peerType, enabled: n.enabled, asNumber: protocol.bgp.asNumber}`
 
 	// the routes a device advertises to each BGP neighbor after output policy (Adj-RIB-Out; only some platforms report it), counted per device, peer, address family and
 	// route VRF (null for the default VRF). A neighbor is per device, not per VRF, and its Adj-RIB-Out holds the routes of several VRFs and families, so a count per
@@ -93,7 +93,7 @@ func num(v any) (int64, bool) {
 		return x, true
 	case int:
 		return int64(x), true
-	case json.Number: // a whole number beyond 2^53, kept exact by fwd.Records
+	case json.Number: // a whole number beyond 2^53, kept exact by session.Records
 		i, err := x.Int64()
 		return i, err == nil
 	}
@@ -102,7 +102,7 @@ func num(v any) (int64, bool) {
 
 // loadIfaceAddrs reads every IPv4 interface address of the snapshot: on interfaces and subinterfaces, on routed-VLAN (SVI) interfaces, and the FHRP virtual addresses on those.
 // truncated says a read held more rows than maxModelRows. notes says which address class could not be read (an unknown is a limit, never a silent omission).
-func loadIfaceAddrs(ctx context.Context, s *fwd.Session, networkID, snapshotID string) (addrs []ifaceAddr, truncated bool, notes []string, err error) {
+func loadIfaceAddrs(ctx context.Context, s session.Session, networkID, snapshotID string) (addrs []ifaceAddr, truncated bool, notes []string, err error) {
 	read := func(query, class string) ([]ifaceAddr, bool, error) {
 		rows, _, trunc, err := s.RunNQEAll(ctx, networkID, snapshotID, query, maxModelRows)
 		if err != nil {

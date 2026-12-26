@@ -31,7 +31,7 @@ func (s *Session) RunNQEAllWith(ctx context.Context, networkID string, base NQER
 		rows = append(rows, Records(out.Items)...)
 		offset += len(out.Items)
 		if len(out.Items) == 0 || int64(offset) >= out.Total {
-			return rows, total, false, nil
+			return rows, total, int64(offset) < out.Total, nil // an empty page before the total is a short read, not a complete one
 		}
 	}
 	return rows, total, int64(len(rows)) < total, nil

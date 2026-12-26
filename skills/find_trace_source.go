@@ -8,8 +8,10 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/model"
+	"github.com/forwardnetworks/fwdctl/modelport"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // A view of inspect-edge (the retired skill of that name): it reports under inspect-edge.
@@ -35,7 +37,7 @@ const (
 // (a device that has a routing instance, in the given VRF when one is named) is first traced to a control address that must be reachable (the edge's own
 // interface address, for example); the ones whose control trace is delivered are good sources. It measures the control only: a delivered control says the source
 // reaches the edge, not that it reaches the real destination.
-func findTraceSource(ctx context.Context, s *fwd.Session, raw json.RawMessage) (result.Result, error) {
+func findTraceSource(ctx context.Context, s session.Session, raw json.RawMessage) (result.Result, error) {
 	var in findTraceSourceInput
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return result.Result{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
@@ -56,17 +58,17 @@ func findTraceSource(ctx context.Context, s *fwd.Session, raw json.RawMessage) (
 	if err != nil {
 		return result.Result{}, err
 	}
-	cx := fwd.Context(in.NetworkID, snap)
-	if !fwd.IsReady(snap) {
+	cx := modelport.SnapshotContext(in.NetworkID, snap)
+	if !session.IsReady(snap) {
 		return result.NewUnknown(findTraceSourceName, "No processed snapshot is available to answer from", cx, []string{"no processed snapshot; nothing was measured"},
 			result.Options{NextActions: []string{"investigate-collection-failure"}})
 	}
-	sid := fwd.SnapshotIDPtr(snap)
+	sid := session.SnapshotIDPtr(snap)
 	filter := ""
 	if in.VRF != "" {
 		filter = fmt.Sprintf(" where instance.name == %q", in.VRF)
 	}
-	out, err := s.RunNQE(ctx, in.NetworkID, fwd.NQERun{SnapshotID: fwd.SnapshotID(cx), Limit: 2000, Query: "foreach device in network.devices\n" +
+	out, err := s.RunNQE(ctx, in.NetworkID, model.NQERun{SnapshotID: modelport.SnapshotID(cx), Limit: 2000, Query: "foreach device in network.devices\n" +
 		"foreach instance in device.networkInstances\n" +
 		"where isPresent(instance.afts) && isPresent(instance.afts.ipv4Unicast)" + strings.ReplaceAll(filter, " where ", " && ") + "\n" +
 		"select distinct {device: device.name}"})
@@ -78,7 +80,7 @@ func findTraceSource(ctx context.Context, s *fwd.Session, raw json.RawMessage) (
 		skip[strings.TrimSpace(e)] = true
 	}
 	var names []string
-	for _, row := range fwd.Records(out.Items) {
+	for _, row := range session.Records(out.Items) {
 		if d, _ := row["device"].(string); d != "" && !skip[d] {
 			names = append(names, d)
 		}
@@ -100,7 +102,7 @@ func findTraceSource(ctx context.Context, s *fwd.Session, raw json.RawMessage) (
 	}
 	var rows []row
 	for _, d := range names {
-		doc, err := s.SearchPaths(ctx, in.NetworkID, fwd.PathQuery{DstIP: in.TargetIP, From: d, Intent: "PREFER_DELIVERED", SnapshotID: fwd.SnapshotID(cx), MaxResults: 5, MaxSeconds: 10})
+		doc, err := s.SearchPaths(ctx, in.NetworkID, model.PathQuery{DstIP: in.TargetIP, From: d, Intent: "PREFER_DELIVERED", SnapshotID: modelport.SnapshotID(cx), MaxResults: 5, MaxSeconds: 10})
 		if err != nil {
 			rows = append(rows, row{Device: d, Control: "error: " + err.Error()})
 			continue
@@ -110,9 +112,9 @@ func findTraceSource(ctx context.Context, s *fwd.Session, raw json.RawMessage) (
 			continue
 		}
 		best := doc.Paths[0]
-		class := fwd.Classify(best)
+		class := model.Classify(best)
 		for _, p := range doc.Paths {
-			if c := fwd.Classify(p); c == "delivered" {
+			if c := model.Classify(p); c == "delivered" {
 				best, class = p, c
 				break
 			}

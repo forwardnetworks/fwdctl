@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"sort"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // backdatePlan says what backdating to a snapshot would do: the snapshot and every snapshot created at or after it are invalidated (set
@@ -17,7 +17,7 @@ type backdatePlan struct {
 	Note     string   `json:"note"`
 }
 
-func planBackdate(ctx context.Context, s *fwd.Session, networkID, snapshotID string) (*backdatePlan, error) {
+func planBackdate(ctx context.Context, s session.Session, networkID, snapshotID string) (*backdatePlan, error) {
 	all, err := s.Snapshots(ctx, networkID)
 	if err != nil {
 		return nil, err

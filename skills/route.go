@@ -90,11 +90,12 @@ func Route(question string, limit int) ([]Suggestion, error) {
 		}
 		rows = append(rows, r)
 	}
+	words := keys(want) // sorted: scores are sums of fractions, and a sum taken in map order can differ in its last digit and reorder ties
 	best := map[string]Suggestion{}
 	for _, r := range rows {
 		phrase, target := r.phrase, r.target
 		score := 0.0
-		for w := range want {
+		for _, w := range words {
 			if r.have[w] {
 				score += 6 / float64(1+df[w])
 			}

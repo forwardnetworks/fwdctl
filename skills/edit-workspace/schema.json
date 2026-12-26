@@ -48,7 +48,7 @@
           }
         }
       },
-      "description": "Make a temporary workspace copy of the parent network (network_id): name, note, devices (1 or more classic device names), retention_days, omissions. Endpoints are not copied."
+      "description": "Make a temporary workspace copy of the parent network (network_id): name, note, devices (1 or more classic device names), retention_days, omissions. Endpoints, edge assets, criticality and threat exposure definitions are not copied; the result counts what the parent has."
     },
     "add_endpoints": {
       "type": "object",

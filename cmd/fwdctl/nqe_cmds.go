@@ -10,8 +10,8 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/forwardnetworks/fwdctl/cliport"
 	"github.com/forwardnetworks/fwdctl/nqelint"
-	"github.com/forwardnetworks/fwdctl/nqeschema"
 	"github.com/forwardnetworks/fwdctl/skills"
 )
 
@@ -149,7 +149,7 @@ func (a *app) nqeLSP() *cobra.Command {
 	c := &cobra.Command{
 		Use: "lsp", Short: "a language server for NQE (editors: diagnostics, completion, hover, quick fixes)",
 		Example: "  fwdctl nqe lsp   # an editor launches this over stdin/stdout",
-		Long:    "A language server for NQE over stdin/stdout (diagnostics, completion, hover, quick fixes), for an editor to launch. Hover and completion mark a field that exists only for an experimental feature (the PAN-OS and FortiOS security rules, device.securityPolicy) as EXPERIMENTAL; it is hidden unless that feature is on. Features, first that applies: --features or FORWARD_NQE_FEATURES; the editor's initializationOptions {\"features\": [...]}; the nearest .fwdctl.json at or above the editor's workspace folder; the one above the working directory; Forward's defaults. The server says on stderr which it used.",
+		Long:    "A language server for NQE over stdin/stdout (diagnostics, completion, hover, quick fixes), for an editor to launch. Hover and completion mark a field that exists only for a feature Forward marks experimental as EXPERIMENTAL (none in 26.12: the PAN-OS and FortiOS security rules, device.securityPolicy, were experimental through 26.11 and are released, on by default, in 26.12); a field behind a feature that is off is hidden. Features, first that applies: --features or FORWARD_NQE_FEATURES; the editor's initializationOptions {\"features\": [...]}; the nearest .fwdctl.json at or above the editor's workspace folder; the one above the working directory; Forward's defaults. The server says on stderr which it used.",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := a.applyNQEFeatures(cmd); err != nil {
@@ -159,7 +159,7 @@ func (a *app) nqeLSP() *cobra.Command {
 			v, _ := cmd.Flags().GetStringSlice("features")
 			fixed := len(v) > 0 || strings.TrimSpace(os.Getenv("FORWARD_NQE_FEATURES")) != ""
 			errw := a.err
-			if err := nqelint.ServeLSPWith(a.in, a.out, nqelint.LSPOptions{FeaturesFixed: fixed, Log: func(s string) { fmt.Fprintln(errw, s) }}); err != nil {
+			if err := nqelint.ServeLSPWith(a.in, a.out, nqelint.LSPOptions{FeaturesFixed: fixed, Files: nqeFiles, Log: func(s string) { fmt.Fprintln(errw, s) }}); err != nil {
 				fmt.Fprintf(a.err, "error: %v\n", err)
 				return a.exit(1)
 			}
@@ -208,7 +208,7 @@ A saved library query runs by id at a commit. Runs are ASYNCHRONOUS by default (
 --meta records how the run went: the execution key, outcome, Forward's execution time (millis_executing), the time spent queued (queued_millis, measured here) and whether the result came from Forward's cache, response_bytes (the bytes of rows the run wrote) and a hint when an inline query waited long in the queue (Forward analyses an inline program afresh; a saved query run by id caches that). A failed run served from the cache says so: repeating the same request cannot succeed until the query text or parameters change (--fresh does that). A synchronous run (--sync, FORWARD_NQE_MODE=sync) has no execution key, outcome or millis_executing: Forward's sync endpoint does not return them, so null is expected there and elapsed_seconds (client wall time) is the only timing. Over ~100 KB sent inline, save the query and use --query-id.
 Exit status: 0 ok, 1 the query does not compile, 2 no processed snapshot, 3 error, 64 bad usage.`,
 		Example: `  fwdctl nqe run --network 123 --file q.nqe --format table
-  fwdctl nqe run --network 123 --query-id Q_abc --commit-id 9f3c --param threshold=10 --meta run.json
+  fwdctl nqe run --network 123 --query-id Q_abc --commit-id "$COMMIT" --param threshold=10 --meta run.json
   fwdctl nqe run --network 123 --file q.nqe --offset 200 --limit 100 --meta page.json`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -286,7 +286,7 @@ file's library path, query id, commit id, sha256 and imports. Unlike bundle it i
 ("missing file queries-export.proto"); --ui-zip writes the package the UI's Export produces and Import reads (checked against a package Forward itself exported: the same queries with identical sources; Forward lists them in an arbitrary order, so two exports differ in order only). Imports of @fwd/... are listed, not fetched. The data files the queries read
 (network.extensions.<name>) are reported in the manifest and on stderr: they are organization uploads, not part of the export. --override and --add-module behave as in bundle, and
 one that matches nothing is an error. DIR must be empty (or pass --force); --zip also writes the same files as a zip.`,
-		Example: `  fwdctl nqe export --path "/Team/Entry" --commit-id 9f3c --out export/
+		Example: `  fwdctl nqe export --path "/Team/Entry" --commit-id "$COMMIT" --out export/
   fwdctl nqe export --query-id Q_abc --out export/ --zip export.zip
   fwdctl nqe export --query-id Q_abc --out export/ --ui-zip for-the-ui.zip   # what the Forward UI imports`,
 		Args: cobra.NoArgs,
@@ -320,7 +320,7 @@ func (a *app) nqeBundle() *cobra.Command {
 		Long: `Print ONE self-contained query: the entry and every library module it imports at a commit, names prefixed per module, local files substituted. Inline query text always imports
 against the library head and a commit cannot be combined with inline text, so testing an older or an uncommitted version of a module needs this. An --override of the entry's own
 path replaces the entry; an --override or --add-module the bundle never reads is an error. Run the result with: fwdctl nqe run --network ID --file FILE`,
-		Example: `  fwdctl nqe bundle --path "/Team/Entry" --commit-id 9f3c --out pre.nqe
+		Example: `  fwdctl nqe bundle --path "/Team/Entry" --commit-id "$COMMIT" --out pre.nqe
   fwdctl nqe bundle --query-id Q_abc --override "/Team/Helpers=helpers.nqe" --out post.nqe`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -384,7 +384,7 @@ func join(s []string) string {
 
 // featuresFlagHelp is the help of --features on every command that reads the data model.
 const featuresFlagHelp = "turn on NQE feature flags for the offline schema, as an organization with those org properties has them (comma list or repeat; names or Forward's org property names; all, none). " +
-	"Forward's defaults apply otherwise (the security-rules features that give device.securityPolicy are EXPERIMENTAL and off by default). List them with `fwdctl nqe features`. Also FORWARD_NQE_FEATURES, or a .fwdctl.json in the project: {\"nqe\": {\"features\": [\"security-rules-panos\"]}} (the nearest one above the working directory; flag, then environment, then file)"
+	"Forward's defaults apply otherwise (26.12's: the security-rules features that give device.securityPolicy are on by default there, and were experimental and off through 26.11). List them with `fwdctl nqe features`. Also FORWARD_NQE_FEATURES, or a .fwdctl.json in the project: {\"nqe\": {\"features\": [\"additional-host-info\"]}} (the nearest one above the working directory; flag, then environment, then file)"
 
 // applyNQEFeatures puts the --features flag and FORWARD_NQE_FEATURES (the flag first) into effect for the schema the offline checker reads. An unknown name is a usage error that lists the known ones.
 func (a *app) applyNQEFeatures(cmd *cobra.Command) error {
@@ -437,7 +437,7 @@ func addFeaturesFlag(c *cobra.Command) {
 	c.Flags().StringSlice("features", nil, featuresFlagHelp)
 	_ = c.RegisterFlagCompletionFunc("features", func(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective) {
 		var out []string
-		for _, f := range nqeschema.Features() {
+		for _, f := range cliport.Features() {
 			out = append(out, f.Name)
 		}
 		return append(out, "all", "none"), cobra.ShellCompDirectiveNoFileComp
@@ -448,25 +448,25 @@ func addFeaturesFlag(c *cobra.Command) {
 func (a *app) nqeFeatures() *cobra.Command {
 	c := &cobra.Command{
 		Use: "features", Short: "list Forward's NQE feature flags: org property, default, what it changes, whether it is on", Args: cobra.NoArgs,
-		Example: "  fwdctl nqe features\n  fwdctl nqe features --features security-rules-fortios,lldp-chassis-id",
+		Example: "  fwdctl nqe features\n  fwdctl nqe features --features l3-transit-network,lldp-chassis-id",
 		Long: "A feature flag is an org property that switches a change in the model or the data on: setting it enables the fields, types or functions listed against it, and an organization without it does not have them. Forward serves each organization an NQE schema filtered by its feature flags. The offline checker uses Forward's defaults; --features turns flags on, as an organization with them would have, " +
-			"so a query using a field behind a flag checks clean. The Palo Alto and Fortinet security policy features (security-rules-panos and security-rules-fortios, org properties NQE_SECURITY_RULES_PANOS and NQE_SECURITY_RULES_FORTIOS) are EXPERIMENTAL in Forward, still so in 26.11, and off by default: device.securityPolicy exists only in an organization that has one of them turned on, so offline you need --features for it, or `nqe lint --org`. `nqe lint --org` reads the organization's own live schema and is the authority for one organization. " +
+			"so a query using a field behind a flag checks clean. The Palo Alto and Fortinet security policy features (security-rules-panos and security-rules-fortios, org properties NQE_SECURITY_RULES_PANOS and NQE_SECURITY_RULES_FORTIOS) are released and on by default in Forward 26.12; through 26.11 they were EXPERIMENTAL and off by default, so on a 26.11 organization device.securityPolicy exists only where one of them is turned on (check with `nqe lint --org`). The 26.12 synthetic-device row types are behind l3-transit-network (L3TransitConnection), l2-switch-network (L2SwitchConnection and DeviceType.L2_SWITCH_NETWORK) and l2-bridge-network (L2BridgeConnection and DeviceType.L2_BRIDGE_NETWORK), all off by default in 26.12 (L3 transit networks are not released in 26.12). `nqe lint --org` reads the organization's own live schema and is the authority for one organization. " +
 			"Kinds: schema (fields and types), language (a function), runtime (storage and summaries: no effect on the checker).",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := a.applyNQEFeatures(cmd); err != nil {
 				return err
 			}
 			on := map[string]bool{}
-			for _, n := range nqeschema.EnabledFeatures() {
+			for _, n := range cliport.EnabledFeatures() {
 				on[n] = true
 			}
 			type row struct {
-				nqeschema.Feature
+				cliport.Feature
 				Experimental bool `json:"experimental"`
 				Enabled      bool `json:"enabled"`
 			}
 			rows := []row{}
-			for _, f := range nqeschema.Features() {
+			for _, f := range cliport.Features() {
 				rows = append(rows, row{f, f.Experimental(), on[f.Name]})
 			}
 			type rule struct {
@@ -493,7 +493,7 @@ func projectNQEFeatures() []string {
 	if err != nil {
 		return nil
 	}
-	names, _ := nqelint.ProjectFeatures(dir)
+	names, _ := nqelint.ProjectFeatures(nqeFiles, dir)
 	return names
 }
 

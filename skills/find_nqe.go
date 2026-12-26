@@ -8,10 +8,10 @@ import (
 	"sort"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const findNQEName = "find-nqe-query"
@@ -65,7 +65,7 @@ func words(s string) map[string]bool {
 	return out
 }
 
-func findNQE(ctx context.Context, s *fwd.Session, raw json.RawMessage) (result.Result, error) {
+func findNQE(ctx context.Context, s session.Session, raw json.RawMessage) (result.Result, error) {
 	var in findNQEInput
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return result.Result{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
@@ -139,7 +139,7 @@ func findNQE(ctx context.Context, s *fwd.Session, raw json.RawMessage) (result.R
 		return result.Result{}, err
 	}
 	if in.Repository != "" {
-		var keptRepo []forward.NQEQuery
+		var keptRepo []domain.NQEQuery
 		for _, q := range lib {
 			if strings.EqualFold(q.Repository, in.Repository) {
 				keptRepo = append(keptRepo, q)
@@ -149,7 +149,7 @@ func findNQE(ctx context.Context, s *fwd.Session, raw json.RawMessage) (result.R
 	}
 	if intentRe != nil {
 		re := intentRe
-		var kept []forward.NQEQuery
+		var kept []domain.NQEQuery
 		for _, q := range lib {
 			if re.MatchString(q.Intent) {
 				kept = append(kept, q)
@@ -193,7 +193,7 @@ func findNQE(ctx context.Context, s *fwd.Session, raw json.RawMessage) (result.R
 
 // readNQEQuery returns the source of one saved query of the organization's library, by its id (Q_...) or its path. The built-in Forward
 // library (FQ_ ids) is searched by find-nqe-query but its source is not read here.
-func readNQEQuery(ctx context.Context, s *fwd.Session, in findNQEInput, cx result.Context) (result.Result, error) {
+func readNQEQuery(ctx context.Context, s session.Session, in findNQEInput, cx result.Context) (result.Result, error) {
 	var src, intent, id, path, commit string
 	var limits []string
 	found := false
@@ -238,7 +238,7 @@ func readNQEQuery(ctx context.Context, s *fwd.Session, in findNQEInput, cx resul
 
 // listNQEDirectory shows one level of the query library: the directories under in.Directory (default /) with the number of queries below each, and the queries directly in it.
 // The library is the organization's committed queries (Q_ ids) and Forward's built-in ones (FQ_ ids), told apart by their repository.
-func listNQEDirectory(ctx context.Context, s *fwd.Session, in findNQEInput, cx result.Context) (result.Result, error) {
+func listNQEDirectory(ctx context.Context, s session.Session, in findNQEInput, cx result.Context) (result.Result, error) {
 	dir := strings.TrimSpace(in.Directory)
 	if dir == "" {
 		dir = "/"
@@ -303,7 +303,7 @@ func listNQEDirectory(ctx context.Context, s *fwd.Session, in findNQEInput, cx r
 }
 
 // describeNQECommit answers "what is this library commit and who made it": the paths whose last change it was, and the commit's author, time and title. commit_id "head" is the head.
-func describeNQECommit(ctx context.Context, s *fwd.Session, in findNQEInput, cx result.Context) (result.Result, error) {
+func describeNQECommit(ctx context.Context, s session.Session, in findNQEInput, cx result.Context) (result.Result, error) {
 	c, err := s.OrgCommitChanges(ctx, in.CommitID)
 	if err != nil {
 		return result.Result{}, err

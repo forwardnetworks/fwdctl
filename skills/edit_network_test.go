@@ -2,7 +2,7 @@ package skills_test
 
 import (
 	"errors"
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 	"net/http"
 	"strings"
 	"testing"
@@ -198,7 +198,7 @@ func TestLocationAssignExplainsForwardsRefusal(t *testing.T) {
 	}
 	_, _, err := runSkill(t, "edit-network", routes, `{"network_id":"n1","object":"location","action":"assign","definition":{"r2":"1"},"apply":true}`)
 	// only reachable when the pre-check could not read a source list (otherwise the skill refuses first)
-	if !errors.Is(err, forward.ErrUnrecognizedDevices) || !strings.Contains(err.Error(), "not registered: r2") || !strings.Contains(err.Error(), `"collect": false`) {
+	if !errors.Is(err, domain.ErrUnrecognizedDevices) || !strings.Contains(err.Error(), "not registered: r2") || !strings.Contains(err.Error(), `"collect": false`) {
 		t.Fatalf("Forward's refusal is explained: %v", err)
 	}
 }

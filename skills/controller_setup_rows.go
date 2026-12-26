@@ -3,7 +3,7 @@ package skills
 import (
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
 	"github.com/forwardnetworks/fwdctl/result"
 )
@@ -11,12 +11,12 @@ import (
 // controllerSetupRows is the one reader of controller-managed setups for every skill that shows them (inspect-collection view config for one network, inspect-platform area controller_setups for all of them): per setup
 // its collector, the controllers and managed devices (type, host, port, jump server, the stored login IDS by kind and never a value, the collect flag, the last saved connectivity test and what it carries), and the test
 // outcomes counted. in.Device, in.Limit and in.Offset only matter for a controller named by in.Device, whose reported managed devices are returned in full, paged.
-func controllerSetupRows(setups []forward.ControllerManagedSetup, in collectionConfigInput) (rows []map[string]any, omitted []result.Omission) {
+func controllerSetupRows(setups []domain.ControllerManagedSetup, in collectionConfigInput) (rows []map[string]any, omitted []result.Omission) {
 	rows = make([]map[string]any, 0, len(setups))
 	for _, st := range setups {
 		var devs []map[string]any
 		tests := map[string]int{}
-		add := func(name, role string, src controllerEntry, collect *bool, tr *forward.DeviceTestResult) {
+		add := func(name, role string, src controllerEntry, collect *bool, tr *domain.DeviceTestResult) {
 			d := map[string]any{"name": name, "role": role}
 			if src.host != "" {
 				d["host"] = src.host

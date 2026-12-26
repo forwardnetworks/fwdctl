@@ -8,10 +8,11 @@ import (
 	"strings"
 	"time"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/modelport"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const tailFraction = 0.75
@@ -22,7 +23,7 @@ const collectorMaxConcurrency = 1024
 // addSlotAnalysis adds to the slow view what answers "would more concurrency or collectors help": the slots the collector held beside the devices actually collecting (idle slots, and where work waited
 // while slots were idle), what holds them at the worst point, the lower bound on the run against the actual, the tail (devices that ran late, by type and connection) and the devices by the collector they
 // are pinned to. It returns a sentence for the finding, or "" when there is nothing to add.
-func addSlotAnalysis(ctx context.Context, s *fwd.Session, in collectionInput, cx result.Context, sm *slowSummary, stats map[string]any, configuredConcurrency int, limits *[]string) string {
+func addSlotAnalysis(ctx context.Context, s session.Session, in collectionInput, cx result.Context, sm *slowSummary, stats map[string]any, configuredConcurrency int, limits *[]string) string {
 	origin, ok := runOrigin(sm.m)
 	if !ok {
 		return ""
@@ -130,12 +131,12 @@ func addSlotAnalysis(ctx context.Context, s *fwd.Session, in collectionInput, cx
 }
 
 // whatHoldsSlots reads the collector subtasks in progress at an instant and counts them by status and operation: what the held slots are doing when few of them are collecting a device.
-func whatHoldsSlots(ctx context.Context, s *fwd.Session, in collectionInput, cx result.Context, originMs int64, offsetSeconds int64, limits *[]string) map[string]any {
+func whatHoldsSlots(ctx context.Context, s session.Session, in collectionInput, cx result.Context, originMs int64, offsetSeconds int64, limits *[]string) map[string]any {
 	snaps, err := s.Snapshots(ctx, in.NetworkID)
 	if err != nil {
 		return nil
 	}
-	snapID := fwd.SnapshotID(cx)
+	snapID := modelport.SnapshotID(cx)
 	for _, sn := range snaps {
 		if string(sn.ID) != snapID || sn.CollectionTaskID == "" {
 			continue
@@ -145,7 +146,7 @@ func whatHoldsSlots(ctx context.Context, s *fwd.Session, in collectionInput, cx 
 			taskID = "P" + taskID
 		}
 		at := time.UnixMilli(originMs).Add(time.Duration(offsetSeconds) * time.Second)
-		subs, _, err := s.Client.CollectorTasks.SubTasksAt(ctx, taskID, at)
+		subs, _, err := s.API().CollectorTasks.SubTasksAt(ctx, taskID, at)
 		if err != nil {
 			*limits = append(*limits, "the subtasks in progress at the worst point could not be read, so what holds the slots is not shown: "+err.Error())
 			return nil
@@ -181,11 +182,11 @@ func groupDescription(d string) string {
 
 type spanMs struct {
 	start, end int64
-	d          forward.DeviceCollectionMetrics
+	d          domain.DeviceCollectionMetrics
 }
 
 // addTailAndCollectors groups the devices that ran in the last quarter of the run by type and connection, and every device by the collector it is pinned to.
-func addTailAndCollectors(ctx context.Context, s *fwd.Session, in collectionInput, sm *slowSummary, stats map[string]any, originMs int64, limits *[]string) {
+func addTailAndCollectors(ctx context.Context, s session.Session, in collectionInput, sm *slowSummary, stats map[string]any, originMs int64, limits *[]string) {
 	var spans []spanMs
 	var lastEnd int64
 	for _, d := range sm.m.Devices {
@@ -203,7 +204,7 @@ func addTailAndCollectors(ctx context.Context, s *fwd.Session, in collectionInpu
 		return
 	}
 	cut := int64(float64(lastEnd) * tailFraction)
-	group := func(key func(forward.DeviceCollectionMetrics) string, pick func(spanMs) bool) []map[string]any {
+	group := func(key func(domain.DeviceCollectionMetrics) string, pick func(spanMs) bool) []map[string]any {
 		by := map[string][]int64{}
 		for _, sp := range spans {
 			if pick(sp) {
@@ -233,8 +234,8 @@ func addTailAndCollectors(ctx context.Context, s *fwd.Session, in collectionInpu
 			n++
 		}
 	}
-	tail := map[string]any{"after_seconds": cut / 1000, "devices": n, "of_devices": len(spans), "by_device_type": group(func(d forward.DeviceCollectionMetrics) string { return d.DeviceType }, late),
-		"by_connection": group(func(d forward.DeviceCollectionMetrics) string { return d.ConnTypeDisplayName }, late)}
+	tail := map[string]any{"after_seconds": cut / 1000, "devices": n, "of_devices": len(spans), "by_device_type": group(func(d domain.DeviceCollectionMetrics) string { return d.DeviceType }, late),
+		"by_connection": group(func(d domain.DeviceCollectionMetrics) string { return d.ConnTypeDisplayName }, late)}
 	stats["tail"] = tail
 	*limits = append(*limits, fmt.Sprintf("tail is the devices still collecting after %s, the last quarter of the run (%.0f%% of its length), by device type and connection, with the median and longest collection of each group", dur(float64(cut)/1000), tailFraction*100))
 	addCollectorBreakdown(ctx, s, in, sm, spans, late, stats, limits)

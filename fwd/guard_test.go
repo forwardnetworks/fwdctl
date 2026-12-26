@@ -3,6 +3,7 @@ package fwd_test
 import (
 	"context"
 	"errors"
+	"github.com/forwardnetworks/fwdctl/session"
 	"net/http"
 	"net/url"
 	"strings"
@@ -476,5 +477,28 @@ func TestAllowNetworksReadsOnlyThePredictFlagsOneAtATime(t *testing.T) {
 		if len(srv.Calls()) != before {
 			t.Errorf("%s %s: a refused request was sent", c.method, c.path)
 		}
+	}
+}
+
+// A request the network guard refuses is not a write that may be in effect: the run records nothing for it, and does for one that was sent.
+func TestGuardRefusalIsNotRecordedAsSentByTheRun(t *testing.T) {
+	s, _ := guarded(t, func(c *fwd.Config) { c.AllowNetworks = []string{"n1"} })
+	ctx, run := session.WithRun(context.Background())
+	req, err := s.Client.NewRequest(ctx, "DELETE", "/api/networks/n2/classic-devices/x", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Client.Do(req, nil); err == nil {
+		t.Fatal("the guard must refuse a delete on another network")
+	}
+	if got := run.Sent(); len(got) != 0 {
+		t.Fatalf("a request the guard refused before sending was recorded: %v", got)
+	}
+	req, _ = s.Client.NewRequest(ctx, "POST", "/api/networks/n1/change-sets/cs1", nil)
+	if _, err := s.Client.Do(req, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := run.Sent(); len(got) != 1 || got[0].Status != 200 {
+		t.Fatalf("a request that was sent must be recorded with its status: %v", got)
 	}
 }

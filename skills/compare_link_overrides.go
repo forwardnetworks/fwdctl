@@ -5,8 +5,9 @@ import (
 	"fmt"
 	"sort"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/modelport"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // The diff view of inspect-topology (kind link_overrides with compare_to_snapshot_id; the retired compare-link-overrides skill).
@@ -24,7 +25,7 @@ type ovrKey struct{ P1, P2 string }
 
 // compareLinkOverridesView says which link overrides one snapshot has and the other lacks: added (only in after), removed (only in before) and changed (present in one, absent in the other),
 // with counts, the devices involved and bounded examples. Overrides are stored per snapshot, so a snapshot collected later or reprocessed can lack ones an earlier snapshot has.
-func compareLinkOverridesView(ctx context.Context, s *fwd.Session, in compareLinkOverridesInput) (result.Result, error) {
+func compareLinkOverridesView(ctx context.Context, s session.Session, in compareLinkOverridesInput) (result.Result, error) {
 	if in.NetworkID == "" || in.BeforeSnapshotID == "" || in.AfterSnapshotID == "" {
 		return result.Result{}, fmt.Errorf("%w: network_id, before_snapshot_id and after_snapshot_id are required", ErrInvalidInput)
 	}
@@ -40,10 +41,10 @@ func compareLinkOverridesView(ctx context.Context, s *fwd.Session, in compareLin
 	if err != nil {
 		return result.Result{}, err
 	}
-	cx := fwd.Context(in.NetworkID, after)
+	cx := modelport.SnapshotContext(in.NetworkID, after)
 	if before == nil || after == nil {
 		return result.NewUnknown(compareLinkOverridesName, "A snapshot to compare does not exist in this network", cx,
-			[]string{fmt.Sprintf("before snapshot %s is %s, after snapshot %s is %s; ids are matched exactly; nothing was compared", in.BeforeSnapshotID, fwd.StateOf(before), in.AfterSnapshotID, fwd.StateOf(after))},
+			[]string{fmt.Sprintf("before snapshot %s is %s, after snapshot %s is %s; ids are matched exactly; nothing was compared", in.BeforeSnapshotID, session.StateOf(before), in.AfterSnapshotID, session.StateOf(after))},
 			result.Options{NextActions: []string{"inspect-snapshots"}})
 	}
 	var limits []string
@@ -62,14 +63,14 @@ func compareLinkOverridesView(ctx context.Context, s *fwd.Session, in compareLin
 	b, btotal, err := read(in.BeforeSnapshotID)
 	if err != nil {
 		return result.NewUnknown(compareLinkOverridesName, fmt.Sprintf("The overrides of snapshot %s could not be read, so nothing was compared", in.BeforeSnapshotID), cx,
-			[]string{"before snapshot " + in.BeforeSnapshotID + " is " + fwd.StateOf(before) + ": " + err.Error() + " (Forward refuses to read a snapshot's overrides while it is being processed)"}, result.Options{NextActions: []string{"inspect-snapshots"}})
+			[]string{"before snapshot " + in.BeforeSnapshotID + " is " + session.StateOf(before) + ": " + err.Error() + " (Forward refuses to read a snapshot's overrides while it is being processed)"}, result.Options{NextActions: []string{"inspect-snapshots"}})
 	}
 	a, atotal, err := read(in.AfterSnapshotID)
 	if err != nil {
 		return result.NewUnknown(compareLinkOverridesName, fmt.Sprintf("The overrides of snapshot %s could not be read, so nothing was compared", in.AfterSnapshotID), cx,
-			[]string{"after snapshot " + in.AfterSnapshotID + " is " + fwd.StateOf(after) + ": " + err.Error() + " (Forward refuses to read a snapshot's overrides while it is being processed)"}, result.Options{NextActions: []string{"inspect-snapshots"}})
+			[]string{"after snapshot " + in.AfterSnapshotID + " is " + session.StateOf(after) + ": " + err.Error() + " (Forward refuses to read a snapshot's overrides while it is being processed)"}, result.Options{NextActions: []string{"inspect-snapshots"}})
 	}
-	if fwd.IsPredicted(before) || fwd.IsPredicted(after) {
+	if session.IsPredicted(before) || session.IsPredicted(after) {
 		limits = append(limits, "one snapshot is a prediction: the difference is between a collected state and a prediction")
 	}
 	var added, removed, changed []map[string]any
@@ -150,5 +151,5 @@ func compareLinkOverridesView(ctx context.Context, s *fwd.Session, in compareLin
 		}
 	}
 	return result.Build(compareLinkOverridesName, result.OK, finding, result.Deterministic, cx, result.Options{Limits: limits, Omitted: omitted, NextActions: []string{"edit-link-overrides", "inspect-snapshots"},
-		Evidence: []result.Evidence{result.NewEvidence(result.EvTopology, "topologyOverrides", fwd.SnapshotIDPtr(after), detail, finding)}})
+		Evidence: []result.Evidence{result.NewEvidence(result.EvTopology, "topologyOverrides", session.SnapshotIDPtr(after), detail, finding)}})
 }

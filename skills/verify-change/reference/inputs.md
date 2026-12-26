@@ -12,7 +12,7 @@
 - `before_snapshot_id` and `after_snapshot_id`: compare two snapshots instead of a change set. Give both.
 - `expectations`: flows that must end `delivered` or `blocked` after the change. Each has `dst_ip` and `expect`, and optionally `src_ip`, `from`, `protocol`, `src_port`, `dst_port`.
 - `connectivity_timeout_seconds` (default 300): how long to wait for the connectivity diff to settle.
-- `device`: with `describe`, a firewall whose rule diff (from the change set) to include. With `impact`, a device whose changed ACL rules between the two snapshots to list (`acl_changes`); without it, `impact` names the devices whose ACLs changed (`acl_devices`).
+- `device`: with `describe`, a firewall whose rulebases and rules to list, with their ids (on Forward 26.12 names only: this version does not read the ids there yet) and what the change set does to each. With `impact`, a device whose changed ACL rules between the two snapshots to list (`acl_changes`); without it, `impact` names the devices whose ACLs changed (`acl_devices`).
 - `view: impact` returns the extent of a change and never judges it; `verify` judges against the expectations and the checks.
 
 ```bash

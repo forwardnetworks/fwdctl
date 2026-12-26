@@ -7,15 +7,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"os"
 	"regexp"
 	"slices"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const editDataFileName = "edit-data-file"
@@ -59,7 +58,7 @@ func dfEvidence(action string, detail map[string]any) []result.Evidence {
 // and which networks carry one: upload a new file, attach an existing one to a network, or detach it. A file is an ORGANIZATION-wide object
 // (Forward lower-cases its name and the upload is visible to every network that attaches it); attaching or detaching affects one network's
 // LATER snapshots only, never the file itself or any other network.
-func editDataFile(ctx context.Context, s *fwd.Session, raw json.RawMessage) (result.Result, error) {
+func editDataFile(ctx context.Context, s session.Session, raw json.RawMessage) (result.Result, error) {
 	var in editDataFileInput
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return result.Result{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
@@ -83,7 +82,7 @@ func editDataFile(ctx context.Context, s *fwd.Session, raw json.RawMessage) (res
 	}
 }
 
-func planDataFileUpload(ctx context.Context, s *fwd.Session, in editDataFileInput, cx result.Context, mode string) (result.Result, error) {
+func planDataFileUpload(ctx context.Context, s session.Session, in editDataFileInput, cx result.Context, mode string) (result.Result, error) {
 	if in.NetworkID != "" {
 		return result.Result{}, fmt.Errorf("%w: upload is organization-wide; network_id belongs to attach or detach", ErrInvalidInput)
 	}
@@ -104,7 +103,7 @@ func planDataFileUpload(ctx context.Context, s *fwd.Session, in editDataFileInpu
 	if len(in.Headers) > 0 && ft != "CSV" {
 		return result.Result{}, fmt.Errorf("%w: headers apply only to file_type CSV", ErrInvalidInput)
 	}
-	content, err := dataFileBody(in)
+	content, err := dataFileBody(s.Host(), in)
 	if err != nil {
 		return result.Result{}, err
 	}
@@ -139,7 +138,7 @@ func planDataFileUpload(ctx context.Context, s *fwd.Session, in editDataFileInpu
 		return result.Build(editDataFileName, result.OK, fmt.Sprintf("Dry run: would upload data file %q (%s, nqe_name %s). Nothing was changed; run again with apply=true", lower, ft, nqeName),
 			result.Deterministic, cx, result.Options{Mode: result.ModeDryRun, Changes: []result.Change{ch}, Limits: limits, Evidence: dfEvidence("upload", after)})
 	}
-	created, err := s.AddDataFile(ctx, forward.DataFileCreateRequest{Name: in.Name, NQEName: in.NQEName, Description: in.Description, FileType: forward.DataFileType(ft), Headers: in.Headers}, content)
+	created, err := s.AddDataFile(ctx, domain.DataFileCreateRequest{Name: in.Name, NQEName: in.NQEName, Description: in.Description, FileType: domain.DataFileType(ft), Headers: in.Headers}, content)
 	if err != nil {
 		return result.Result{}, fmt.Errorf("the upload failed, nothing is known to have changed: %w", err)
 	}
@@ -148,7 +147,7 @@ func planDataFileUpload(ctx context.Context, s *fwd.Session, in editDataFileInpu
 	if rerr != nil {
 		return result.Result{}, fmt.Errorf("the upload was sent but reading the data files back failed, so it is not proven: %w", rerr)
 	}
-	held := slices.ContainsFunc(now, func(f forward.DataFile) bool { return f.Name == created.Name })
+	held := slices.ContainsFunc(now, func(f domain.DataFile) bool { return f.Name == created.Name })
 	if !held {
 		return result.Build(editDataFileName, result.Failed, fmt.Sprintf("Forward accepted the upload but %q is not listed back", created.Name), result.Deterministic, cx,
 			result.Options{Mode: result.ModeApplied, Changes: []result.Change{ch}, Limits: limits, Evidence: dfEvidence("upload", after)})
@@ -158,7 +157,7 @@ func planDataFileUpload(ctx context.Context, s *fwd.Session, in editDataFileInpu
 			Evidence: dfEvidence("upload", map[string]any{"name": created.Name, "nqe_name": created.NQEName, "type": created.Type})})
 }
 
-func planDataFileAttachment(ctx context.Context, s *fwd.Session, in editDataFileInput, cx result.Context, mode string) (result.Result, error) {
+func planDataFileAttachment(ctx context.Context, s session.Session, in editDataFileInput, cx result.Context, mode string) (result.Result, error) {
 	if in.Name == "" || in.NetworkID == "" {
 		return result.Result{}, fmt.Errorf("%w: %s needs name and network_id", ErrInvalidInput, in.Action)
 	}
@@ -172,7 +171,7 @@ func planDataFileAttachment(ctx context.Context, s *fwd.Session, in editDataFile
 	if err != nil {
 		return result.Result{}, err
 	}
-	var file *forward.DataFile
+	var file *domain.DataFile
 	for i := range existing {
 		if existing[i].Name == in.Name {
 			file = &existing[i]
@@ -182,7 +181,7 @@ func planDataFileAttachment(ctx context.Context, s *fwd.Session, in editDataFile
 		return result.Build(editDataFileName, result.Failed, fmt.Sprintf("Refused, nothing was changed: no data file named %q (names are exact; inspect-collection view config lists them)", in.Name),
 			result.Deterministic, cx, result.Options{Mode: mode, Evidence: dfEvidence(in.Action, map[string]any{"name": in.Name, "found": false})})
 	}
-	if file.Type == forward.DataFileSTIG {
+	if file.Type == domain.DataFileSTIG {
 		msg := map[string]string{"attach": "the STIG policy file is included in every network by default and cannot be attached by name", "detach": "the STIG policy file cannot be excluded from any network"}[in.Action]
 		return result.Build(editDataFileName, result.Failed, "Refused, nothing was changed: "+msg, result.Deterministic, cx,
 			result.Options{Mode: mode, Evidence: dfEvidence(in.Action, map[string]any{"name": in.Name, "type": "STIG"})})
@@ -227,7 +226,7 @@ func planDataFileAttachment(ctx context.Context, s *fwd.Session, in editDataFile
 }
 
 // planDataFileDelete removes a data file from the organization's library, and so from every network that carries it. Forward keeps the content nowhere else, so this has no undo.
-func planDataFileDelete(ctx context.Context, s *fwd.Session, in editDataFileInput, cx result.Context, mode string) (result.Result, error) {
+func planDataFileDelete(ctx context.Context, s session.Session, in editDataFileInput, cx result.Context, mode string) (result.Result, error) {
 	if in.Name == "" {
 		return result.Result{}, fmt.Errorf("%w: delete needs name", ErrInvalidInput)
 	}
@@ -241,7 +240,7 @@ func planDataFileDelete(ctx context.Context, s *fwd.Session, in editDataFileInpu
 	if err != nil {
 		return result.Result{}, err
 	}
-	var file *forward.DataFile
+	var file *domain.DataFile
 	for i := range existing {
 		if existing[i].Name == in.Name {
 			file = &existing[i]
@@ -251,7 +250,7 @@ func planDataFileDelete(ctx context.Context, s *fwd.Session, in editDataFileInpu
 		return result.Build(editDataFileName, result.Failed, fmt.Sprintf("Refused, nothing was changed: no data file named %q (names are exact; inspect-collection view config lists them)", in.Name),
 			result.Deterministic, cx, result.Options{Mode: mode, Evidence: dfEvidence("delete", map[string]any{"name": in.Name, "found": false})})
 	}
-	if file.Type == forward.DataFileSTIG {
+	if file.Type == domain.DataFileSTIG {
 		return result.Build(editDataFileName, result.Failed, "Refused, nothing was changed: the STIG policy file is built in and cannot be deleted", result.Deterministic, cx,
 			result.Options{Mode: mode, Evidence: dfEvidence("delete", map[string]any{"name": in.Name, "type": "STIG"})})
 	}
@@ -271,7 +270,7 @@ func planDataFileDelete(ctx context.Context, s *fwd.Session, in editDataFileInpu
 	if rerr != nil {
 		return result.Result{}, fmt.Errorf("the delete was sent but reading the data files back failed, so it is not proven: %w", rerr)
 	}
-	if slices.ContainsFunc(now, func(f forward.DataFile) bool { return f.Name == in.Name }) {
+	if slices.ContainsFunc(now, func(f domain.DataFile) bool { return f.Name == in.Name }) {
 		return result.Build(editDataFileName, result.Failed, fmt.Sprintf("Forward accepted the delete but %q is still listed", in.Name), result.Deterministic, cx,
 			result.Options{Mode: result.ModeApplied, Changes: []result.Change{ch}, Limits: limits, Evidence: dfEvidence("delete", before)})
 	}
@@ -303,12 +302,12 @@ func camelIdent(name string) string {
 }
 
 // dataFileBody returns the content to send: inline `content` (up to 500 KB) or a local `file_path` (up to Forward's 50 MB cap), not both.
-func dataFileBody(in editDataFileInput) ([]byte, error) {
+func dataFileBody(h session.Host, in editDataFileInput) ([]byte, error) {
 	if in.FilePath != "" {
 		if in.Content != "" {
 			return nil, fmt.Errorf("%w: give content or file_path, not both", ErrInvalidInput)
 		}
-		fi, err := os.Stat(in.FilePath)
+		fi, err := h.Stat(in.FilePath)
 		if err != nil {
 			return nil, fmt.Errorf("%w: file_path: %v", ErrInvalidInput, err)
 		}
@@ -318,7 +317,7 @@ func dataFileBody(in editDataFileInput) ([]byte, error) {
 		if fi.Size() > maxDataFileBytes {
 			return nil, fmt.Errorf("%w: file_path is %d bytes; Forward accepts at most %d", ErrInvalidInput, fi.Size(), maxDataFileBytes)
 		}
-		b, err := os.ReadFile(in.FilePath)
+		b, err := h.ReadFile(in.FilePath)
 		if err != nil {
 			return nil, fmt.Errorf("%w: file_path: %v", ErrInvalidInput, err)
 		}
@@ -368,14 +367,14 @@ func (c *lineCounter) lines() int {
 
 // planDataFileReplace overwrites an existing data file's content (the nightly-producer operation): compatibility is assessed by Forward first,
 // the plan carries the old and new line counts, and an identical file is reported as nothing to do.
-func planDataFileReplace(ctx context.Context, s *fwd.Session, in editDataFileInput, cx result.Context, mode string) (result.Result, error) {
+func planDataFileReplace(ctx context.Context, s session.Session, in editDataFileInput, cx result.Context, mode string) (result.Result, error) {
 	if in.NetworkID != "" || in.Confirm != "" || in.FileType != "" || in.NQEName != "" || in.Description != "" {
 		return result.Result{}, fmt.Errorf("%w: replace takes name, content or file_path, and headers (CSV); the file keeps its type, nqe_name and attachments", ErrInvalidInput)
 	}
 	if in.Name == "" {
 		return result.Result{}, fmt.Errorf("%w: replace needs name (an existing data file, exact)", ErrInvalidInput)
 	}
-	content, err := dataFileBody(in)
+	content, err := dataFileBody(s.Host(), in)
 	if err != nil {
 		return result.Result{}, err
 	}
@@ -383,7 +382,7 @@ func planDataFileReplace(ctx context.Context, s *fwd.Session, in editDataFileInp
 	if err != nil {
 		return result.Result{}, err
 	}
-	var file *forward.DataFile
+	var file *domain.DataFile
 	for i := range existing {
 		if existing[i].Name == in.Name {
 			file = &existing[i]
@@ -393,11 +392,11 @@ func planDataFileReplace(ctx context.Context, s *fwd.Session, in editDataFileInp
 		return result.Build(editDataFileName, result.Failed, fmt.Sprintf("Refused, nothing was changed: no data file named %q (names are exact; use upload to create it)", in.Name),
 			result.Deterministic, cx, result.Options{Mode: mode, Evidence: dfEvidence("replace", map[string]any{"name": in.Name, "found": false})})
 	}
-	if file.Type == forward.DataFileSTIG || file.Type == forward.DataFileXLSX {
+	if file.Type == domain.DataFileSTIG || file.Type == domain.DataFileXLSX {
 		return result.Build(editDataFileName, result.Failed, fmt.Sprintf("Refused, nothing was changed: %s data files are not replaced by this skill", file.Type), result.Deterministic, cx,
 			result.Options{Mode: mode, Evidence: dfEvidence("replace", map[string]any{"name": in.Name, "type": string(file.Type)})})
 	}
-	if len(in.Headers) > 0 && file.Type != forward.DataFileCSV {
+	if len(in.Headers) > 0 && file.Type != domain.DataFileCSV {
 		return result.Result{}, fmt.Errorf("%w: headers apply only to a CSV data file", ErrInvalidInput)
 	}
 	after := map[string]any{"content_bytes": len(content), "lines": countLines(content)}

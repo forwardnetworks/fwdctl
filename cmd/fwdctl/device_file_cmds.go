@@ -11,7 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/session"
 	"github.com/forwardnetworks/fwdctl/skills"
 )
 
@@ -89,7 +89,7 @@ func (a *app) deviceFileDownloadCmd() *cobra.Command {
 			}
 			data, truncated, err := sess.DeviceFile(ctx, networkID, device, file, sid, maxMiB<<20)
 			if err != nil {
-				if fwd.NotFound(err) {
+				if session.NotFound(err) {
 					return a.fail("Forward has no file %q for device %q in snapshot %s (inspect-device-files mode list shows the names); nothing was written", file, device, sid)
 				}
 				return a.fail("%v", err)

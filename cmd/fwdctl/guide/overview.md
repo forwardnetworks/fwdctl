@@ -33,6 +33,7 @@ Each one is a command you can run now. **Read `--help` first:** `fwdctl --help`,
 What to expect from any of them:
 
 - One JSON result: `status` (`ok`, `failed`, `unknown`, `error`), `finding`, `evidence`, `limits` and `next_actions`. `limits` says what was **not** measured. Read it before you rely on an answer.
+- `links` holds Forward UI links to what the result names (with `FORWARD_UI_URL`, else `FORWARD_URL`, as the address; a `--url`, profile or token file that moves the login to another Forward drops `FORWARD_UI_URL`). An error result carries no links. A link with `basis: "source"` was read from Forward's UI source and has not been opened on a live Forward, so if it opens the wrong page, find the object in the UI; a link with no basis was opened on a live Forward. `limits` says which named kinds have no confirmed route, when a route lacks an id and what gives it (an input, or for a saved query a validate-nqe-query run), and when a link is not given for a predicted snapshot.
 - `failed` is a finding (for example, CVEs expose devices), not a crash. `unknown` means it could not decide and is never a pass. The exit status tells a script which (below).
 - A name that needs more input says so and what to add: `invalid input: $: missing required "kind"`. `fwdctl run NAME --help` lists the allowed values.
 - The first query on a large snapshot can take minutes while Forward loads it. Later ones take seconds. The result says when it did.

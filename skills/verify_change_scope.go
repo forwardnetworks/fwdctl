@@ -6,11 +6,12 @@ import (
 	"sort"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
 	"github.com/forwardnetworks/fwdctl/knowledge"
+	"github.com/forwardnetworks/fwdctl/modelport"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // predictFullPlatforms are Forward's OS names for the platforms on which Predict does full routing re-synthesis (prediction-scope.md, "Supported Platforms", 26.9 and 26.10: Cisco IOS, IOS-XE, IOS-XR, NX-OS and ACI, ASA, Juniper
@@ -26,7 +27,7 @@ var predictOutOfScopeFamilies = []struct{ class, marker string }{
 
 // predictScope is verify-change view scope: which of a network Predict can model on this release. It joins the license facet, the BGP families in config that are out of scope, the platforms that stop propagation, and the
 // OSPF and static re-propagation facts. It judges no change.
-func predictScope(ctx context.Context, s *fwd.Session, networkID, snapshotID string) (result.Result, error) {
+func predictScope(ctx context.Context, s session.Session, networkID, snapshotID string) (result.Result, error) {
 	sc, err := buildScope(ctx, s, networkID, snapshotID)
 	if err != nil {
 		return result.Result{}, err
@@ -45,7 +46,7 @@ type scopeResult struct {
 	status   result.Status
 	finding  string
 	cx       result.Context
-	snap     *forward.Snapshot
+	snap     *domain.Snapshot
 	notReady *result.Result
 	bgpDevs  map[string]bool // the devices that run BGP in config (any family found)
 }
@@ -74,22 +75,22 @@ func releaseOf(v string) string {
 	return parts[0] + "." + parts[1]
 }
 
-func buildScope(ctx context.Context, s *fwd.Session, networkID, snapshotID string) (scopeResult, error) {
+func buildScope(ctx context.Context, s session.Session, networkID, snapshotID string) (scopeResult, error) {
 	snap, err := resolveSnapshot(ctx, s, networkID, snapshotID)
 	if err != nil {
 		return scopeResult{}, err
 	}
-	cx := fwd.Context(networkID, snap)
-	if !fwd.IsReady(snap) {
+	cx := modelport.SnapshotContext(networkID, snap)
+	if !session.IsReady(snap) {
 		r, _ := result.NewUnknown(verifyChangeName, "No processed snapshot is available to read the network from", cx, []string{"no processed snapshot; nothing was measured"}, result.Options{NextActions: []string{"inspect-snapshots"}})
 		return scopeResult{notReady: &r, cx: cx}, nil
 	}
-	sid := fwd.SnapshotID(cx)
+	sid := modelport.SnapshotID(cx)
 	var limits []string
 	d := map[string]any{}
 
 	lic := map[string]any{}
-	if ts, _, lerr := s.Client.Licensing.TierAndStatus(ctx); lerr == nil && ts != nil {
+	if ts, _, lerr := s.API().Licensing.TierAndStatus(ctx); lerr == nil && ts != nil {
 		lic["tier"], lic["status"] = ts.LicenseTier, ts.LicenseStatus
 		if f, known := licenseFacets(ts.LicenseTier); known {
 			lic["predict"] = f["predict"]

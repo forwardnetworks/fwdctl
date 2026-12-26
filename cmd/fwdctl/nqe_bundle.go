@@ -7,7 +7,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/cliport"
 	"github.com/forwardnetworks/fwdctl/nqelint"
 )
 
@@ -29,7 +29,7 @@ func parsePathFiles(vals []string) (pathFiles, error) {
 // librarySource resolves a module for a bundle: a local override first, then a module that exists only locally, then the library at the commit.
 type librarySource struct {
 	ctx       context.Context
-	sess      *fwd.Session
+	sess      cliport.Session
 	commit    string
 	overrides map[string]string
 	added     map[string]string
@@ -89,7 +89,7 @@ type nqeBundleOpts struct {
 // nqeBundleCmd prints ONE self-contained query: the entry query and every library module it imports at a commit, with local files substituted. Inline text always
 // imports against the library head, and a commit id cannot be combined with inline text, so testing an older or an uncommitted version of a module needs this.
 func nqeBundleCmd(a *app, o nqeBundleOpts) int {
-	stdout, stderr, session := a.out, a.err, a.session
+	stdout, stderr, open := a.out, a.err, a.session
 	queryID, path, commit, out := &o.queryID, &o.path, &o.commit, &o.out
 	overrides, perr := parsePathFiles(o.overrides)
 	if perr != nil {
@@ -105,7 +105,7 @@ func nqeBundleCmd(a *app, o nqeBundleOpts) int {
 		fmt.Fprintln(stderr, "error: give exactly one of --query-id and --path")
 		return usage
 	}
-	sess, err := session()
+	sess, err := open()
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return usage

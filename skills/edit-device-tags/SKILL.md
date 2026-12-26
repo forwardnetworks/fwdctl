@@ -8,6 +8,7 @@ metadata:
   summary: "tag or untag devices"
   maturity: "2"
   class: write
+  placement: "model_ok"
   effect: "network"
   secrets: "false"
   reversible: "true"
@@ -27,7 +28,7 @@ creates or deletes a tag definition: `edit-network` (object `tag`, action `creat
 
 `network_id`, `action` (`add` or `remove`), `devices` (names, at most 200), `tags` (names of tags that exist). Optional: `snapshot_id` and `apply` (default false). See `schema.json`.
 
-`snapshot_id` is the snapshot the change takes effect from and the one membership is read at. Omitted, it is the **newest processed snapshot**: Forward writes the tag at that snapshot's instant (later snapshots inherit it, earlier ones are untouched), the devices need only be names in that snapshot (a firewall virtual system or an access point passes), and NQE `device.tagNames` shows the tag on that snapshot at once, so a tag can be written and read back by a sync without a new collection. `"staging"` writes no snapshot: the change starts after every existing snapshot, the devices must be collection sources, and NQE shows it only in a snapshot collected afterwards. With no processed snapshot the skill falls back to staging and says so. Confirmed live on a production network (2,912 devices, including firewall virtual systems and wireless access points that the staging write refuses): NQE showed every written tag on that snapshot at once, while tags written earlier at staging were not visible to NQE until rewritten at the snapshot.
+`snapshot_id` is the snapshot the change takes effect from and the one membership is read at. Omitted, it is the **newest processed snapshot**: Forward writes the tag at that snapshot's instant (later snapshots inherit it, earlier ones are untouched), the devices need only be names in that snapshot (a firewall virtual system or an access point passes), and NQE `device.tagNames` shows the tag on that snapshot at once, so a tag can be written and read back by a sync without a new collection. `"staging"` writes no snapshot: the change starts after every existing snapshot, the devices must be collection sources, and NQE shows it only in a snapshot collected afterwards. With no processed snapshot the skill falls back to staging and says so. If the newest snapshot cannot be read at all (the read fails, as opposed to finding none), nothing is planned or written: the error wraps the read's error and says to give `snapshot_id` or run it again. Confirmed live on a production network (2,912 devices, including firewall virtual systems and wireless access points that the staging write refuses): NQE showed every written tag on that snapshot at once, while tags written earlier at staging were not visible to NQE until rewritten at the snapshot.
 
 ## Dry run
 

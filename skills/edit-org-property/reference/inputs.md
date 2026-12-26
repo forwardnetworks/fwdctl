@@ -2,6 +2,7 @@
 
 - No `property`: **list** (read-only). Optional `match` (a substring of the name or its description), `limit` and `offset`. Each row: the property, its current value, whether the organization overrides it, the default,
   who may change it, and its risk.
+- `property` alone (no `value`, `clear`, `confirm`, `apply`, `network_id`, `reprocess_snapshot_id` or `window_minutes`): **read** that one property (read-only), its whole value (a list clips long ones), the default, whether the organization overrides it, its risk, what it can break and who may change it. A property only Forward support may change is read, not refused.
 - `property` and `value` (text: `true`, `42`, `ASYNC`), or `property` and `clear: true` (remove the organization's override so the default applies again).
 - `confirm`: the property name again, **required to apply** a property classified `dangerous` or not classified at all.
 - `apply` (default false).

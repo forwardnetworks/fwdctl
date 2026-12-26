@@ -3,11 +3,11 @@ package fwd
 import (
 	"context"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/ports"
 )
 
 // Links lists a snapshot's physical links as port pairs (each port is "<device> <interface>").
-func (s *Session) Links(ctx context.Context, snapshotID string) ([]forward.TopologyLink, error) {
+func (s *Session) Links(ctx context.Context, snapshotID string) ([]ports.TopologyLink, error) {
 	links, _, err := s.Client.Topology.List(ctx, snapshotID)
 	if err == nil {
 		s.Annotate(intp(len(links)), false)
@@ -16,7 +16,7 @@ func (s *Session) Links(ctx context.Context, snapshotID string) ([]forward.Topol
 }
 
 // Locations lists the network's defined locations (sites).
-func (s *Session) Locations(ctx context.Context, networkID string) ([]forward.Location, error) {
+func (s *Session) Locations(ctx context.Context, networkID string) ([]ports.Location, error) {
 	locs, _, err := s.Client.Locations.List(ctx, networkID)
 	if err == nil {
 		s.Annotate(intp(len(locs)), false)
@@ -25,7 +25,7 @@ func (s *Session) Locations(ctx context.Context, networkID string) ([]forward.Lo
 }
 
 // Tags lists the network's device tags with the devices that carry them.
-func (s *Session) Tags(ctx context.Context, networkID string) ([]forward.DeviceTag, error) {
+func (s *Session) Tags(ctx context.Context, networkID string) ([]ports.DeviceTag, error) {
 	tags, _, err := s.Client.DeviceTags.List(ctx, networkID, "devices")
 	if err == nil {
 		s.Annotate(intp(len(tags)), false)
@@ -34,7 +34,7 @@ func (s *Session) Tags(ctx context.Context, networkID string) ([]forward.DeviceT
 }
 
 // Aliases lists a snapshot's aliases (named groups of hosts, devices, interfaces or headers).
-func (s *Session) Aliases(ctx context.Context, snapshotID string) ([]forward.Alias, error) {
+func (s *Session) Aliases(ctx context.Context, snapshotID string) ([]ports.Alias, error) {
 	a, _, err := s.Client.Aliases.List(ctx, snapshotID)
 	if err == nil {
 		s.Annotate(intp(len(a)), false)

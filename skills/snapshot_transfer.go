@@ -8,21 +8,22 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
+	"github.com/forwardnetworks/forward-go-sdk/ports"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/modelport"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // snapshotExport writes one snapshot (or a subset of its devices) to a ZIP file on this machine; snapshotImport uploads ZIP files as a new snapshot of a network. Neither changes an
 // existing snapshot. Export writes a file of network configuration, so it never overwrites, creates the file readable by its owner only, and an obfuscation key comes from a
 // secret, never the input.
-func snapshotExport(ctx context.Context, s *fwd.Session, in editSnapshotInput) (result.Result, error) {
+func snapshotExport(ctx context.Context, s session.Session, in editSnapshotInput) (result.Result, error) {
 	if in.NetworkID == "" || in.SnapshotID == "" {
 		return result.Result{}, fmt.Errorf("%w: export needs network_id and snapshot_id", ErrInvalidInput)
 	}
@@ -47,10 +48,10 @@ func snapshotExport(ctx context.Context, s *fwd.Session, in editSnapshotInput) (
 	if def.ObfuscateNames && !withKey {
 		return result.Result{}, fmt.Errorf("%w: obfuscate_names needs the obfuscation key: secret_file or secret_env", ErrInvalidInput)
 	}
-	if _, err := os.Stat(def.Path); err == nil {
+	if _, err := s.Host().Stat(def.Path); err == nil {
 		return result.Result{}, fmt.Errorf("%w: %s already exists; export never overwrites a file", ErrInvalidInput, def.Path)
 	}
-	if st, err := os.Stat(filepath.Dir(def.Path)); err != nil || !st.IsDir() {
+	if st, err := s.Host().Stat(filepath.Dir(def.Path)); err != nil || !st.IsDir() {
 		return result.Result{}, fmt.Errorf("%w: the directory of %s does not exist", ErrInvalidInput, def.Path)
 	}
 	cx := result.Context{NetworkID: in.NetworkID, State: "current"}
@@ -62,12 +63,12 @@ func snapshotExport(ctx context.Context, s *fwd.Session, in editSnapshotInput) (
 		return result.NewUnknown(editSnapshotName, fmt.Sprintf("The network holds no snapshot %s", in.SnapshotID), cx,
 			[]string{"no such snapshot in this network; nothing was written"}, result.Options{NextActions: []string{"inspect-snapshots"}})
 	}
-	cx = fwd.Context(in.NetworkID, sn)
+	cx = modelport.SnapshotContext(in.NetworkID, sn)
 	var selectedHow string
 	var selectedCount int
 	if def.Select != nil {
-		if !fwd.IsReady(sn) {
-			return result.NewUnknown(editSnapshotName, fmt.Sprintf("Snapshot %s is %s, so the devices select picks cannot be read from it; nothing was exported", in.SnapshotID, fwd.StateOf(sn)), cx,
+		if !session.IsReady(sn) {
+			return result.NewUnknown(editSnapshotName, fmt.Sprintf("Snapshot %s is %s, so the devices select picks cannot be read from it; nothing was exported", in.SnapshotID, session.StateOf(sn)), cx,
 				[]string{"select reads the snapshot with an NQE query, which needs a processed snapshot; export by include_devices or exclude_devices instead"}, result.Options{NextActions: []string{"inspect-snapshots"}})
 		}
 		names, how, err := resolveExportSelect(ctx, s, in.NetworkID, in.SnapshotID, def.Select)
@@ -118,28 +119,25 @@ func snapshotExport(ctx context.Context, s *fwd.Session, in editSnapshotInput) (
 		return result.Build(editSnapshotName, result.OK, fmt.Sprintf("Dry run: would write snapshot %s to %s. Nothing was written; run again with apply=true", in.SnapshotID, def.Path), result.Deterministic, cx,
 			result.Options{Omitted: selectedOmitted, Mode: mode, Changes: []result.Change{ch}, Evidence: ev(nil), Limits: limits, NextActions: []string{"inspect-snapshots"}})
 	}
-	opts := forward.SnapshotExportOptions{IncludeDevices: def.IncludeDevices, ExcludeDevices: def.ExcludeDevices, ObfuscateNames: def.ObfuscateNames, Timeout: -1}
+	opts := domain.SnapshotExportOptions{IncludeDevices: def.IncludeDevices, ExcludeDevices: def.ExcludeDevices, ObfuscateNames: def.ObfuscateNames, Timeout: -1}
 	if def.OnlyConfig {
 		opts.Only = "CONFIG"
 	}
 	if withKey {
-		sec, err := fwd.ReadSecret(in.SecretFile, in.SecretEnv)
+		sec, err := s.ReadSecret(in.SecretFile, in.SecretEnv)
 		if err != nil {
 			return result.Result{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
 		}
 		opts.ObfuscationKey = strings.TrimSpace(sec.Reveal())
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(def.Path), ".export-*.part")
+	tmp, err := s.Host().CreateTemp(filepath.Dir(def.Path), ".export-*.part")
 	if err != nil {
 		return result.Result{}, fmt.Errorf("%w: cannot write beside %s: %v", ErrInvalidInput, def.Path, err)
 	}
-	defer os.Remove(tmp.Name())
-	if err := tmp.Chmod(0o600); err != nil {
-		return result.Result{}, err
-	}
+	defer tmp.Discard() // the final name is a hard link, so it survives; the temporary name goes
 	h := sha256.New()
 	meter := s.NewMeter("export", 0)
-	n, _, err := s.Client.Snapshots.Export(ctx, in.SnapshotID, opts, meter.Writer(io.MultiWriter(tmp, h)))
+	n, _, err := s.API().Snapshots.Export(ctx, in.SnapshotID, opts, meter.Writer(io.MultiWriter(tmp, h)))
 	meter.Done()
 	if cerr := tmp.Close(); err == nil {
 		err = cerr
@@ -147,7 +145,7 @@ func snapshotExport(ctx context.Context, s *fwd.Session, in editSnapshotInput) (
 	if err != nil {
 		return result.Result{}, fmt.Errorf("the export failed and no file was kept: %w", err)
 	}
-	if err := os.Link(tmp.Name(), def.Path); err != nil {
+	if err := s.Host().Link(tmp.Name(), def.Path); err != nil {
 		return result.Result{}, fmt.Errorf("%w: %s appeared while exporting or cannot be created: %v", ErrInvalidInput, def.Path, err)
 	}
 	ch.Applied = true
@@ -156,7 +154,7 @@ func snapshotExport(ctx context.Context, s *fwd.Session, in editSnapshotInput) (
 		result.Options{Omitted: selectedOmitted, Mode: mode, Changes: []result.Change{ch}, Evidence: ev(map[string]any{"bytes": n, "sha256": hex.EncodeToString(h.Sum(nil))}), Limits: limits, NextActions: []string{"inspect-snapshots"}})
 }
 
-func snapshotImport(ctx context.Context, s *fwd.Session, in editSnapshotInput) (result.Result, error) {
+func snapshotImport(ctx context.Context, s session.Session, in editSnapshotInput) (result.Result, error) {
 	if in.NetworkID == "" {
 		return result.Result{}, fmt.Errorf("%w: import needs network_id", ErrInvalidInput)
 	}
@@ -181,7 +179,7 @@ func snapshotImport(ctx context.Context, s *fwd.Session, in editSnapshotInput) (
 	}
 	var total int64
 	for _, f := range def.Files {
-		st, err := os.Stat(f)
+		st, err := s.Host().Stat(f)
 		if err != nil || st.IsDir() {
 			return result.Result{}, fmt.Errorf("%w: %s is not a readable file", ErrInvalidInput, f)
 		}
@@ -196,6 +194,9 @@ func snapshotImport(ctx context.Context, s *fwd.Session, in editSnapshotInput) (
 	ch := result.Change{Action: "import_snapshot", Target: fmt.Sprintf("%d file(s) into network %s", len(def.Files), in.NetworkID), After: after, Reversible: true,
 		Undo: "delete the new snapshot (edit-snapshot action delete, confirm = its id)"}
 	limits := []string{"this adds a snapshot; it changes no existing one. Several files are merged into one snapshot", "the snapshot then processes in Forward: inspect-snapshots shows its state"}
+	if l := largeUploadLimit(total); l != "" {
+		limits = append(limits, l)
+	}
 	ev := func(extra map[string]any) []result.Evidence {
 		d := map[string]any{"action": "import", "mode": mode, "after": after}
 		for k, v := range extra {
@@ -207,15 +208,15 @@ func snapshotImport(ctx context.Context, s *fwd.Session, in editSnapshotInput) (
 		return result.Build(editSnapshotName, result.OK, fmt.Sprintf("Dry run: would upload %d file(s) (%d bytes) as a new snapshot of network %s. Nothing was uploaded; run again with apply=true", len(def.Files), total, in.NetworkID), result.Deterministic, cx,
 			result.Options{Mode: mode, Changes: []result.Change{ch}, Evidence: ev(nil), Limits: limits, NextActions: []string{"inspect-snapshots"}})
 	}
-	var files []forward.SnapshotUploadFile
+	var files []domain.SnapshotUploadFile
 	meter := s.NewMeter("import", total)
 	for _, f := range def.Files {
-		fh, err := os.Open(f)
+		fh, err := s.Host().Open(f)
 		if err != nil {
 			return result.Result{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
 		}
 		defer fh.Close()
-		files = append(files, forward.SnapshotUploadFile{Name: filepath.Base(f), Reader: meter.Reader(fh)})
+		files = append(files, domain.SnapshotUploadFile{Name: filepath.Base(f), Reader: meter.Reader(fh)})
 	}
 	before := map[string]bool{}
 	listedBefore := false
@@ -226,7 +227,7 @@ func snapshotImport(ctx context.Context, s *fwd.Session, in editSnapshotInput) (
 		}
 	}
 	started := time.Now()
-	snap, _, err := s.Client.Snapshots.Upload(ctx, in.NetworkID, files, forward.SnapshotUploadOptions{Note: in.Note, ExcludeFailedDevices: def.ExcludeFailedDevices, SkipSnapshotProcessing: def.SkipProcessing, Timeout: -1})
+	snap, _, err := s.API().Snapshots.Upload(ctx, in.NetworkID, files, ports.SnapshotUploadOptions{Note: in.Note, ExcludeFailedDevices: def.ExcludeFailedDevices, SkipSnapshotProcessing: def.SkipProcessing, Timeout: -1})
 	meter.Done()
 	took := time.Since(started).Round(time.Second)
 	if err != nil {
@@ -235,12 +236,12 @@ func snapshotImport(ctx context.Context, s *fwd.Session, in editSnapshotInput) (
 		}
 		// A gateway or client timeout on a large upload says nothing about whether Forward kept the file: look for the new snapshot
 		// before reporting, and never invite a blind retry (it would add a duplicate).
-		var found *forward.Snapshot
+		var found *domain.Snapshot
 		if listedBefore { // with no list of the snapshots that existed, an old one cannot be told from the new one
 			found = waitForNewSnapshot(ctx, s, in.NetworkID, before)
 		}
 		if found == nil {
-			return result.NewUnknown(editSnapshotName, fmt.Sprintf("The upload ended with an error (%v) and no new snapshot has appeared yet; it may still have been accepted", err), fwd.Context(in.NetworkID, nil),
+			return result.NewUnknown(editSnapshotName, fmt.Sprintf("The upload ended with an error (%v) and no new snapshot has appeared yet; it may still have been accepted", err), modelport.SnapshotContext(in.NetworkID, nil),
 				[]string{fmt.Sprintf("sent %d bytes in %s before the error; a 502/503/504 or a timeout does not mean Forward discarded the file", total, took),
 					"do NOT retry yet: run inspect-snapshots for a new IMPORT snapshot (UNPACKING, PROCESSING or PROCESSED) first; a blind retry would add a duplicate",
 					"for a file over about 100 MB, raise the client timeout (FORWARD_TIMEOUT=600s or more) and apply again only if no new snapshot appears"},
@@ -250,13 +251,13 @@ func snapshotImport(ctx context.Context, s *fwd.Session, in editSnapshotInput) (
 		limits = append(limits, fmt.Sprintf("the upload call ended with an error (%v) after %s, but Forward had accepted the file: this snapshot appeared while the skill waited; it was not retried", err, took))
 	}
 	limits = append(limits, fmt.Sprintf("uploaded %d bytes in %s", total, took))
-	if total > 100<<20 {
-		limits = append(limits, "files over about 100 MB can outlast the default 120 s HTTP timeout; set FORWARD_TIMEOUT=600s (or more) so the upload response is not cut off")
+	if l := largeUploadLimit(total); l != "" {
+		limits = append(limits, l)
 	}
 	ch.Applied = true
 	ch.After = map[string]any{"snapshot_id": string(snap.ID), "state": snap.State}
 	ch.Undo = fmt.Sprintf("delete snapshot %s (edit-snapshot action delete, confirm = %s)", snap.ID, snap.ID)
-	return result.Build(editSnapshotName, result.OK, fmt.Sprintf("Imported %d file(s) as snapshot %s (state %s)", len(def.Files), snap.ID, snap.State), result.Deterministic, fwd.Context(in.NetworkID, snap),
+	return result.Build(editSnapshotName, result.OK, fmt.Sprintf("Imported %d file(s) as snapshot %s (state %s)", len(def.Files), snap.ID, snap.State), result.Deterministic, modelport.SnapshotContext(in.NetworkID, snap),
 		result.Options{Mode: mode, Changes: []result.Change{ch}, Evidence: ev(map[string]any{"snapshot_id": string(snap.ID), "state": snap.State}), Limits: limits, NextActions: []string{"inspect-snapshots"}})
 }
 
@@ -268,8 +269,8 @@ var (
 
 // importWait is how long to wait for a new snapshot after an ambiguous upload error: FORWARD_IMPORT_WAIT (a Go duration such as 20s;
 // 0 does not wait) when set and valid, else importPollFor.
-func importWait() time.Duration {
-	if v := strings.TrimSpace(os.Getenv("FORWARD_IMPORT_WAIT")); v != "" {
+func importWait(s session.Session) time.Duration {
+	if v := strings.TrimSpace(hostEnv(s, "FORWARD_IMPORT_WAIT")); v != "" {
 		if d, err := time.ParseDuration(v); err == nil && d >= 0 {
 			return d
 		}
@@ -279,7 +280,7 @@ func importWait() time.Duration {
 
 // uploadOutcomeUnknown says whether an upload error leaves open that Forward kept the file: a gateway error or a timeout.
 func uploadOutcomeUnknown(err error) bool {
-	var er *forward.ErrorResponse
+	var er *ports.ErrorResponse
 	if errors.As(err, &er) && er.Response != nil {
 		switch er.Response.StatusCode {
 		case 408, 502, 503, 504:
@@ -292,8 +293,8 @@ func uploadOutcomeUnknown(err error) bool {
 }
 
 // waitForNewSnapshot polls the network's snapshots for one that was not there before the upload.
-func waitForNewSnapshot(ctx context.Context, s *fwd.Session, networkID string, before map[string]bool) *forward.Snapshot {
-	wait := importWait()
+func waitForNewSnapshot(ctx context.Context, s session.Session, networkID string, before map[string]bool) *domain.Snapshot {
+	wait := importWait(s)
 	if wait <= 0 {
 		return nil
 	}
@@ -316,15 +317,15 @@ func waitForNewSnapshot(ctx context.Context, s *fwd.Session, networkID string, b
 // snapshotMergeImport is import with merge_into_latest: ONE snapshot ZIP is merged with the network's latest snapshot and Forward creates a NEW snapshot (it never overwrites). With NONE Forward answers
 // 409 and creates nothing when a device is in both, naming them; with REPLACE_EXISTING the ZIP's data wins for a device in both, with PRESERVE_EXISTING the network's does (locations and tags follow). A
 // full snapshot of a workspace collides with its parent on synthetic objects (400): export only the devices the parent lacks. Source-read (SDK v0.8.59, tested with fakes), not run live.
-func snapshotMergeImport(ctx context.Context, s *fwd.Session, in editSnapshotInput, files []string, mergeType string, excludeFailed, skipProcessing bool) (result.Result, error) {
-	var mt forward.SnapshotMergeType
+func snapshotMergeImport(ctx context.Context, s session.Session, in editSnapshotInput, files []string, mergeType string, excludeFailed, skipProcessing bool) (result.Result, error) {
+	var mt domain.SnapshotMergeType
 	switch mergeType {
 	case "NONE":
-		mt = forward.SnapshotMergeNone
+		mt = domain.SnapshotMergeNone
 	case "REPLACE_EXISTING":
-		mt = forward.SnapshotMergeReplaceExisting
+		mt = domain.SnapshotMergeReplaceExisting
 	case "PRESERVE_EXISTING":
-		mt = forward.SnapshotMergePreserveExisting
+		mt = domain.SnapshotMergePreserveExisting
 	default:
 		return result.Result{}, fmt.Errorf("%w: merge_into_latest is NONE, REPLACE_EXISTING or PRESERVE_EXISTING", ErrInvalidInput)
 	}
@@ -334,7 +335,7 @@ func snapshotMergeImport(ctx context.Context, s *fwd.Session, in editSnapshotInp
 	if excludeFailed || skipProcessing {
 		return result.Result{}, fmt.Errorf("%w: exclude_failed_devices and skip_processing do not apply to merge_into_latest (the merge route has no such options)", ErrInvalidInput)
 	}
-	st, err := os.Stat(files[0])
+	st, err := s.Host().Stat(files[0])
 	if err != nil || st.IsDir() {
 		return result.Result{}, fmt.Errorf("%w: %s is not a readable file", ErrInvalidInput, files[0])
 	}
@@ -353,7 +354,7 @@ func snapshotMergeImport(ctx context.Context, s *fwd.Session, in editSnapshotInp
 	for i := range existing {
 		before[string(existing[i].ID)] = true
 	}
-	var latest *forward.Snapshot
+	var latest *domain.Snapshot
 	if listed {
 		for i := range existing {
 			if !existing[i].Predicted() && existing[i].State == "PROCESSED" && !existing[i].IsDraft {
@@ -384,6 +385,9 @@ func snapshotMergeImport(ctx context.Context, s *fwd.Session, in editSnapshotInp
 	default:
 		limits = append(limits, "latest_processed_snapshot is the newest processed snapshot that is not a prediction; whether the merge uses exactly that one is Forward's decision")
 	}
+	if l := largeUploadLimit(st.Size()); l != "" {
+		limits = append(limits, l)
+	}
 	ev := func(extra map[string]any) []result.Evidence {
 		d := map[string]any{"action": "import", "mode": mode, "after": after}
 		for k, v := range extra {
@@ -395,19 +399,19 @@ func snapshotMergeImport(ctx context.Context, s *fwd.Session, in editSnapshotInp
 		return result.Build(editSnapshotName, result.OK, fmt.Sprintf("Dry run: would merge %s (%d bytes) into the latest snapshot of network %s as a NEW snapshot (%s). Nothing was uploaded%s; run again with apply=true", filepath.Base(files[0]), st.Size(), in.NetworkID, mergeType, map[bool]string{true: " and the ZIP was not read, so conflicts are not known: with NONE Forward refuses if any device is in both, and with no conflict it merges", false: ""}[mergeType == "NONE"]), result.Deterministic, cx,
 			result.Options{Mode: mode, Changes: []result.Change{ch}, Evidence: ev(nil), Limits: limits, NextActions: []string{"inspect-snapshots", "inspect-inventory"}})
 	}
-	fh, err := os.Open(files[0])
+	fh, err := s.Host().Open(files[0])
 	if err != nil {
 		return result.Result{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
 	}
 	defer fh.Close()
 	meter := s.NewMeter("merge", st.Size())
 	started := time.Now()
-	res, _, err := s.Client.Snapshots.MergeIntoLatest(ctx, in.NetworkID, forward.SnapshotUploadFile{Name: filepath.Base(files[0]), Reader: meter.Reader(fh)}, forward.SnapshotMergeOptions{Note: in.Note, MergeType: mt, Timeout: -1})
+	res, _, err := s.API().Snapshots.MergeIntoLatest(ctx, in.NetworkID, domain.SnapshotUploadFile{Name: filepath.Base(files[0]), Reader: meter.Reader(fh)}, domain.SnapshotMergeOptions{Note: in.Note, MergeType: mt, Timeout: -1})
 	meter.Done()
 	took := time.Since(started).Round(time.Second)
 	if err != nil {
-		var er *forward.ErrorResponse
-		if errors.Is(err, forward.ErrSnapshotMergeConflict) && errors.As(err, &er) {
+		var er *ports.ErrorResponse
+		if errors.Is(err, domain.ErrSnapshotMergeConflict) && errors.As(err, &er) {
 			names := er.ConflictDevices
 			shown, cutNames := result.Cap(names, 100, "conflicting devices", "the total is complete; list the rest by comparing the two device lists (inspect-inventory kind devices)")
 			if len(names) == 0 {
@@ -421,7 +425,7 @@ func snapshotMergeImport(ctx context.Context, s *fwd.Session, in editSnapshotInp
 		if !accepted && !uploadOutcomeUnknown(err) {
 			return result.Result{}, fmt.Errorf("the merge failed, nothing is known to have been created (%d bytes, %s): %w", st.Size(), took, err)
 		}
-		var found *forward.Snapshot
+		var found *domain.Snapshot
 		if listed {
 			found = waitForNewSnapshot(ctx, s, in.NetworkID, before)
 		}
@@ -434,9 +438,9 @@ func snapshotMergeImport(ctx context.Context, s *fwd.Session, in editSnapshotInp
 			if !listed {
 				notes = append(notes, "the network's snapshots could not be listed before the upload, so a new snapshot cannot be told from an old one: check inspect-snapshots by hand")
 			}
-			return result.NewUnknown(editSnapshotName, "The merge: "+why, fwd.Context(in.NetworkID, nil), notes, result.Options{Mode: mode, NextActions: []string{"inspect-snapshots"}})
+			return result.NewUnknown(editSnapshotName, "The merge: "+why, modelport.SnapshotContext(in.NetworkID, nil), notes, result.Options{Mode: mode, NextActions: []string{"inspect-snapshots"}})
 		}
-		res = &forward.SnapshotMergeResult{Snapshot: found, ID: forward.Identifier(found.ID)}
+		res = &domain.SnapshotMergeResult{Snapshot: found, ID: domain.Identifier(found.ID)}
 		limits = append(limits, fmt.Sprintf("the upload call ended with an error (%v) after %s, but Forward had accepted the file: this snapshot appeared while the skill waited; it was not retried", err, took))
 	}
 	id := string(res.ID)
@@ -464,4 +468,15 @@ func mergeLimit(mergeType string) string {
 		return "PRESERVE_EXISTING: for a device in both, the network's own data is kept in the new snapshot"
 	}
 	return "NONE: Forward refuses with a 409 naming the devices when any device is in both, and creates nothing; with no conflict the merge goes ahead and creates the snapshot"
+}
+
+// largeUploadLimit warns, before and after an upload over about 100 MB, that the response can be cut off while Forward keeps the
+// file: by this client's HTTP timeout (FORWARD_TIMEOUT raises it) or by a gateway in front of Forward (a 504, which no client
+// setting changes; a peer's 522 MB import ended so after 5m34s and the snapshot was there). The skill then waits for the new
+// snapshot rather than retrying.
+func largeUploadLimit(total int64) string {
+	if total <= 100<<20 {
+		return ""
+	}
+	return fmt.Sprintf("a large upload (%d MB): the response can be cut off while Forward keeps the file, by this client's HTTP timeout (default 120 s; set FORWARD_TIMEOUT=600s or more before applying, about 1 s per MB is safe) or by a gateway in front of Forward (a 502/504, which no client setting changes). Either way the skill then waits for the new snapshot instead of retrying: do not apply again until inspect-snapshots shows none appeared", total>>20)
 }

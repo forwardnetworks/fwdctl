@@ -10,10 +10,12 @@ import (
 	"sort"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
+	"github.com/forwardnetworks/forward-go-sdk/ports"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/model"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // The search form of investigate-reachability: Forward's Search-page path query (Trace.FacetsQuery), used when through or leaving is given.
@@ -41,36 +43,36 @@ type searchLeaving struct {
 
 // parseSearchLocation reads a location string: "DEVICE", "DEVICE INTERFACE" (Forward's own form, a space between), "zone:DEVICE ZONE",
 // "vrf:DEVICE VRF", "vrf:VRF", "host:NAME" (not allowed as a through hop), or an address or prefix ("subnet:CIDR" or the bare CIDR or IP).
-func parseSearchLocation(s string, hop bool) (forward.TraceLocation, error) {
+func parseSearchLocation(s string, hop bool) (domain.TraceLocation, error) {
 	s = strings.TrimSpace(s)
 	if s == "" {
-		return forward.TraceLocation{}, errors.New("an empty location")
+		return domain.TraceLocation{}, errors.New("an empty location")
 	}
 	if hop && isAddressLocation(s) {
-		return forward.TraceLocation{}, fmt.Errorf("%q: an address or prefix is not allowed as a through hop; name a device, \"DEVICE INTERFACE\", a zone or a VRF", s)
+		return domain.TraceLocation{}, fmt.Errorf("%q: an address or prefix is not allowed as a through hop; name a device, \"DEVICE INTERFACE\", a zone or a VRF", s)
 	}
 	lower := strings.ToLower(s)
 	switch {
 	case strings.HasPrefix(lower, "host:"):
 		if hop {
-			return forward.TraceLocation{}, fmt.Errorf("%q: a host is not allowed as a through hop", s)
+			return domain.TraceLocation{}, fmt.Errorf("%q: a host is not allowed as a through hop", s)
 		}
-		return forward.TraceHost(strings.TrimSpace(s[5:])), nil
+		return domain.TraceHost(strings.TrimSpace(s[5:])), nil
 	case strings.HasPrefix(lower, "zone:"):
 		f := strings.Fields(s[5:])
 		if len(f) != 2 {
-			return forward.TraceLocation{}, fmt.Errorf("%q: a zone is \"zone:DEVICE ZONE\"", s)
+			return domain.TraceLocation{}, fmt.Errorf("%q: a zone is \"zone:DEVICE ZONE\"", s)
 		}
-		return forward.TraceSecurityZone(f[0], f[1]), nil
+		return domain.TraceSecurityZone(f[0], f[1]), nil
 	case strings.HasPrefix(lower, "vrf:"):
 		f := strings.Fields(s[4:])
 		switch len(f) {
 		case 1:
-			return forward.TraceVRF(f[0]), nil
+			return domain.TraceVRF(f[0]), nil
 		case 2:
-			return forward.TraceDeviceVRF(f[0], f[1]), nil
+			return domain.TraceDeviceVRF(f[0], f[1]), nil
 		}
-		return forward.TraceLocation{}, fmt.Errorf("%q: a VRF is \"vrf:VRF\" or \"vrf:DEVICE VRF\"", s)
+		return domain.TraceLocation{}, fmt.Errorf("%q: a VRF is \"vrf:VRF\" or \"vrf:DEVICE VRF\"", s)
 	case strings.HasPrefix(lower, "subnet:"):
 		return searchSubnet(strings.TrimSpace(s[7:]))
 	}
@@ -83,11 +85,11 @@ func parseSearchLocation(s string, hop bool) (forward.TraceLocation, error) {
 	f := strings.Fields(s)
 	switch len(f) {
 	case 1:
-		return forward.TraceDevice(f[0]), nil
+		return domain.TraceDevice(f[0]), nil
 	case 2:
-		return forward.TraceInterface(f[0], f[1]), nil
+		return domain.TraceInterface(f[0], f[1]), nil
 	}
-	return forward.TraceLocation{}, fmt.Errorf("%q is not a location: give DEVICE, \"DEVICE INTERFACE\", zone:DEVICE ZONE, vrf:[DEVICE ]VRF, host:NAME or an address or prefix", s)
+	return domain.TraceLocation{}, fmt.Errorf("%q is not a location: give DEVICE, \"DEVICE INTERFACE\", zone:DEVICE ZONE, vrf:[DEVICE ]VRF, host:NAME or an address or prefix", s)
 }
 
 // isAddressLocation is true for an address or prefix location (bare, or subnet:).
@@ -101,20 +103,20 @@ func isAddressLocation(s string) bool {
 	return perr == nil || aerr == nil
 }
 
-func searchSubnet(s string) (forward.TraceLocation, error) {
+func searchSubnet(s string) (domain.TraceLocation, error) {
 	if a, err := netip.ParseAddr(s); err == nil {
-		return forward.TraceSubnet(netip.PrefixFrom(a, a.BitLen()).String()), nil
+		return domain.TraceSubnet(netip.PrefixFrom(a, a.BitLen()).String()), nil
 	}
 	p, err := netip.ParsePrefix(s)
 	if err != nil {
-		return forward.TraceLocation{}, fmt.Errorf("%q is not an address or prefix", s)
+		return domain.TraceLocation{}, fmt.Errorf("%q is not an address or prefix", s)
 	}
-	return forward.TraceSubnet(p.Masked().String()), nil
+	return domain.TraceSubnet(p.Masked().String()), nil
 }
 
 // searchHeaders builds a header filter from addresses, ports and protocol (nil when none is given).
-func searchHeaders(srcIP, dstIP, srcPort, dstPort string, proto json.RawMessage) (forward.TraceHeaders, error) {
-	h := forward.TraceHeaders{}
+func searchHeaders(srcIP, dstIP, srcPort, dstPort string, proto json.RawMessage) (domain.TraceHeaders, error) {
+	h := domain.TraceHeaders{}
 	for _, f := range []struct{ v, v4, v6 string }{{srcIP, "ipv4_src", "ipv6_src"}, {dstIP, "ipv4_dst", "ipv6_dst"}} {
 		v := strings.TrimSpace(f.v)
 		if v == "" {
@@ -151,7 +153,7 @@ func searchHeaders(srcIP, dstIP, srcPort, dstPort string, proto json.RawMessage)
 		h["tp_dst"] = []string{v}
 	}
 	if p := protocolText(proto); p != "" {
-		n, err := fwd.ParseProtocol(p)
+		n, err := model.ParseProtocol(p)
 		if err != nil {
 			return nil, err
 		}
@@ -167,8 +169,8 @@ func searchHeaders(srcIP, dstIP, srcPort, dstPort string, proto json.RawMessage)
 }
 
 // buildSearchQuery turns the inputs into the path query, validating everything before any request.
-func buildSearchQuery(in reachabilityInput, leaving *searchLeaving) (forward.TracePathQuery, error) {
-	var q forward.TracePathQuery
+func buildSearchQuery(in reachabilityInput, leaving *searchLeaving) (domain.TracePathQuery, error) {
+	var q domain.TracePathQuery
 	for name, v := range map[string]string{"dst_ip": in.DstIP, "src_ip": in.SrcIP} {
 		if looksLikeHostname(v) {
 			return q, fmt.Errorf("%w: %s %q is a host name; Forward does not resolve DNS and takes an IP address or prefix", ErrInvalidInput, name, v)
@@ -190,32 +192,32 @@ func buildSearchQuery(in reachabilityInput, leaving *searchLeaving) (forward.Tra
 				return q, fmt.Errorf("%w: src_ip: %v", ErrInvalidInput, err)
 			}
 			if fromHeaders == nil {
-				fromHeaders = forward.TraceHeaders{}
+				fromHeaders = domain.TraceHeaders{}
 			}
 			for k, v := range sh {
 				fromHeaders[k] = v
 			}
 		}
-		q.From = &forward.TraceEndpoint{Location: loc}
+		q.From = &domain.TraceEndpoint{Location: loc}
 	case strings.TrimSpace(in.SrcIP) != "":
 		loc, err := searchSubnet(strings.TrimSpace(in.SrcIP))
 		if err != nil {
 			return q, fmt.Errorf("%w: src_ip: %v", ErrInvalidInput, err)
 		}
-		q.From = &forward.TraceEndpoint{Location: loc}
+		q.From = &domain.TraceEndpoint{Location: loc}
 	}
 	if fromHeaders != nil {
 		if q.From == nil {
 			return q, fmt.Errorf("%w: dst_ip, ports and protocol filter the traffic where it enters: give from or src_ip with them in the search form", ErrInvalidInput)
 		}
-		q.From.Headers = []forward.TraceHeaders{fromHeaders}
+		q.From.Headers = []domain.TraceHeaders{fromHeaders}
 	}
 	if len(in.Through) > maxSearchThrough {
 		return q, fmt.Errorf("%w: through takes at most %d hops", ErrInvalidInput, maxSearchThrough)
 	}
 	for i, h := range in.Through {
-		transit, rest := forward.TraceTransitThrough, strings.TrimSpace(h)
-		for _, p := range []string{forward.TraceTransitIngress, forward.TraceTransitEgress} {
+		transit, rest := domain.TraceTransitThrough, strings.TrimSpace(h)
+		for _, p := range []string{domain.TraceTransitIngress, domain.TraceTransitEgress} {
 			if strings.HasPrefix(strings.ToLower(rest), p+":") {
 				transit, rest = p, strings.TrimSpace(rest[len(p)+1:])
 			}
@@ -224,7 +226,7 @@ func buildSearchQuery(in reachabilityInput, leaving *searchLeaving) (forward.Tra
 		if err != nil {
 			return q, fmt.Errorf("%w: through[%d]: %v", ErrInvalidInput, i, err)
 		}
-		q.Chain = append(q.Chain, forward.TraceChainHop{Transit: transit, Location: loc})
+		q.Chain = append(q.Chain, domain.TraceChainHop{Transit: transit, Location: loc})
 	}
 	if leaving != nil {
 		if strings.TrimSpace(leaving.At) == "" {
@@ -241,9 +243,9 @@ func buildSearchQuery(in reachabilityInput, leaving *searchLeaving) (forward.Tra
 		if err != nil {
 			return q, fmt.Errorf("%w: leaving: %v", ErrInvalidInput, err)
 		}
-		q.To = &forward.TraceEndpoint{Location: loc}
+		q.To = &domain.TraceEndpoint{Location: loc}
 		if lh != nil {
-			q.To.Headers = []forward.TraceHeaders{lh}
+			q.To.Headers = []domain.TraceHeaders{lh}
 		}
 	}
 	if q.From == nil && q.To == nil && len(q.Chain) == 0 {
@@ -253,14 +255,14 @@ func buildSearchQuery(in reachabilityInput, leaving *searchLeaving) (forward.Tra
 }
 
 // reachabilitySearch runs the search form. The query is checked before any request.
-func reachabilitySearch(ctx context.Context, s *fwd.Session, in reachabilityInput, q forward.TracePathQuery, snapshotID string, cx result.Context, sid *string) (result.Result, error) {
+func reachabilitySearch(ctx context.Context, s session.Session, in reachabilityInput, q domain.TracePathQuery, snapshotID string, cx result.Context, sid *string) (result.Result, error) {
 	max := maxSearchPaths
 	if in.MaxResults > 0 && in.MaxResults < max {
 		max = in.MaxResults
 	}
-	facets, _, err := s.Client.Trace.FacetsQuery(ctx, in.NetworkID, snapshotID, q, forward.TraceFacetsOptions{})
+	facets, _, err := s.API().Trace.FacetsQuery(ctx, in.NetworkID, snapshotID, q, domain.TraceFacetsOptions{})
 	if err != nil {
-		if errors.Is(err, forward.ErrEndpointNotServed) {
+		if errors.Is(err, domain.ErrEndpointNotServed) {
 			return result.NewUnknown(reachabilityName, "This Forward does not serve the Search-page query (trace-facets); nothing was searched", cx, []string{searchLimit}, result.Options{})
 		}
 		return result.Result{}, err
@@ -363,7 +365,7 @@ func reachabilitySearch(ctx context.Context, s *fwd.Session, in reachabilityInpu
 
 // searchTraces traces each path the search found (up to maxTracePaths) with the same query (Trace.TraceFor), so a path with through hops or a
 // leaving side is traced as searched. A trace that cannot be read is a row error or a limit, never a change to the search answer.
-func searchTraces(ctx context.Context, s *fwd.Session, networkID, snapshotID string, q forward.TracePathQuery, facets *forward.TraceFacets, sid *string, bound int) (*result.Evidence, []string) {
+func searchTraces(ctx context.Context, s session.Session, networkID, snapshotID string, q domain.TracePathQuery, facets *domain.TraceFacets, sid *string, bound int) (*result.Evidence, []string) {
 	limits := []string{searchTraceLimit}
 	var paths []map[string]any
 	total, failed := 0, 0
@@ -375,15 +377,15 @@ func searchTraces(ctx context.Context, s *fwd.Session, networkID, snapshotID str
 			}
 			sel, _ := g.Selection(pi)
 			row := map[string]any{"id": fmt.Sprintf("g%d.p%d", gi, pi), "group": gi, "index": pi, "trace_type": g.TraceType, "path": sel.Path}
-			tr, _, err := s.Client.Trace.TraceFor(ctx, networkID, snapshotID, q, sel)
+			tr, _, err := s.API().Trace.TraceFor(ctx, networkID, snapshotID, q, sel)
 			switch {
 			case err == nil:
 				row["descriptor"] = nilIfEmpty(tr.PathDescriptor)
 				row["trace"] = json.RawMessage(tr.Raw)
 			case ctx.Err() != nil:
 				return nil, append(limits, "explain trace: stopped: "+ctx.Err().Error())
-			case forward.IsStatus(err, http.StatusUnauthorized) || forward.IsStatus(err, http.StatusForbidden) || forward.IsStatus(err, http.StatusNotFound) ||
-				forward.IsStatus(err, http.StatusTooManyRequests) || errors.Is(err, forward.ErrEndpointNotServed):
+			case ports.IsStatus(err, http.StatusUnauthorized) || ports.IsStatus(err, http.StatusForbidden) || ports.IsStatus(err, http.StatusNotFound) ||
+				ports.IsStatus(err, http.StatusTooManyRequests) || errors.Is(err, domain.ErrEndpointNotServed):
 				return nil, append(limits, "explain trace: the trace was refused ("+err.Error()+"); no trace was read")
 			default:
 				row["error"] = err.Error()
@@ -406,8 +408,8 @@ func searchTraces(ctx context.Context, s *fwd.Session, networkID, snapshotID str
 // sourceLocationNote says where Forward located a source address given WITHOUT from, when a search came back empty: the search form does not report it, and a through hop that enters by an interface the source
 // can never arrive on (a source located on the internet node, a hop that is a partner link) matches nothing, which reads like "no path" and hides the cause. One plain path search (no through) reads it; a
 // failed read says so and changes nothing else.
-func sourceLocationNote(ctx context.Context, s *fwd.Session, in reachabilityInput, snapshotID string) []string {
-	doc, err := s.SearchPaths(ctx, in.NetworkID, fwd.PathQuery{DstIP: in.DstIP, SrcIP: in.SrcIP, Protocol: protocolText(in.Protocol), SrcPort: in.SrcPort, DstPort: in.DstPort, SnapshotID: snapshotID, MaxResults: 1, WithNetworkFunctions: true})
+func sourceLocationNote(ctx context.Context, s session.Session, in reachabilityInput, snapshotID string) []string {
+	doc, err := s.SearchPaths(ctx, in.NetworkID, model.PathQuery{DstIP: in.DstIP, SrcIP: in.SrcIP, Protocol: protocolText(in.Protocol), SrcPort: in.SrcPort, DstPort: in.DstPort, SnapshotID: snapshotID, MaxResults: 1, WithNetworkFunctions: true})
 	if err != nil {
 		return []string{"where src_ip was located could not be read (a plain path search without through failed: " + err.Error() + ")"}
 	}

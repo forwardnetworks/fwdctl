@@ -8,10 +8,11 @@ import (
 	"sort"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/modelport"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // pathsInput is verify-change view paths: the GUI's "view interesting paths" (alt-click a snapshot). It ranks sampled paths that go through firewalls or load balancers, and the suspicious kinds (blackholes, drops,
@@ -28,13 +29,13 @@ type pathsInput struct {
 // another question and are left to a later view if they are wanted.
 var pathKinds = []struct {
 	name string
-	kind forward.InterestingPathsKind
-}{{"firewall", forward.InterestingPathsFirewall}, {"loadbalancer", forward.InterestingPathsLoadBalancer}}
+	kind domain.InterestingPathsKind
+}{{"firewall", domain.InterestingPathsFirewall}, {"loadbalancer", domain.InterestingPathsLoadBalancer}}
 
 // pathsPerKind is how many ranked paths are shown for each kind; the total found is always stated.
 const pathsPerKind = 10
 
-func interestingPaths(ctx context.Context, s *fwd.Session, raw json.RawMessage) (result.Result, error) {
+func interestingPaths(ctx context.Context, s session.Session, raw json.RawMessage) (result.Result, error) {
 	var in pathsInput
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return result.Result{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
@@ -51,7 +52,7 @@ func interestingPaths(ctx context.Context, s *fwd.Session, raw json.RawMessage) 
 	}
 	limit := pathsPerKind
 
-	var snap *forward.Snapshot
+	var snap *domain.Snapshot
 	var err error
 	label := "the latest processed snapshot"
 	switch {
@@ -67,12 +68,12 @@ func interestingPaths(ctx context.Context, s *fwd.Session, raw json.RawMessage) 
 	if err != nil {
 		return result.Result{}, err
 	}
-	cx := fwd.Context(in.NetworkID, snap)
-	if !fwd.IsReady(snap) {
+	cx := modelport.SnapshotContext(in.NetworkID, snap)
+	if !session.IsReady(snap) {
 		return result.NewUnknown(verifyChangeName, "There is no processed snapshot to search ("+label+")", cx,
 			[]string{"no paths were searched: " + label + " is missing or not processed (a change set needs run_predict through edit-change-set first)"}, result.Options{NextActions: []string{"edit-change-set"}})
 	}
-	sid := fwd.SnapshotID(cx)
+	sid := modelport.SnapshotID(cx)
 
 	out := map[string]any{}
 	var limits []string
@@ -82,15 +83,15 @@ func interestingPaths(ctx context.Context, s *fwd.Session, raw json.RawMessage) 
 	for _, pk := range pathKinds {
 		k := pk.name
 		kinds = append(kinds, k)
-		res, _, serr := s.Client.Networks.InterestingPaths(ctx, in.NetworkID, sid, pk.kind, maxSeconds)
+		res, _, serr := s.API().Networks.InterestingPaths(ctx, in.NetworkID, sid, pk.kind, maxSeconds)
 		switch {
-		case errors.Is(serr, forward.ErrSnapshotNotProcessed):
+		case errors.Is(serr, domain.ErrSnapshotNotProcessed):
 			return result.NewUnknown(verifyChangeName, "Interesting paths need advanced reachability on "+label+", which has not been computed", cx,
 				[]string{"Forward answered: " + serr.Error() + "; nothing was ranked"}, result.Options{NextActions: []string{advancedReachabilityName}})
-		case errors.Is(serr, forward.ErrSnapshotProcessingFailed):
+		case errors.Is(serr, domain.ErrSnapshotProcessingFailed):
 			return result.NewUnknown(verifyChangeName, "Advanced reachability failed on "+label+", so its interesting paths cannot be ranked", cx,
 				[]string{"Forward answered: " + serr.Error()}, result.Options{NextActions: []string{advancedReachabilityName}})
-		case fwd.Status(serr) == 403:
+		case session.Status(serr) == 403:
 			return result.NewUnknown(verifyChangeName, "This login or licence cannot view paths, so interesting paths were not searched", cx,
 				[]string{"Forward refused the search (403): it needs the VIEW_PATHS operation, which a licence tier without path search lacks; " + serr.Error()}, result.Options{NextActions: []string{"inspect-environment"}})
 		case serr != nil:

@@ -8,6 +8,7 @@ metadata:
   summary: "start advanced reachability"
   maturity: "1"
   class: write
+  placement: "model_ok"
   effect: "snapshot"
   secrets: "false"
   reversible: "false"
@@ -37,7 +38,7 @@ Without `apply: true` nothing is changed. The skill reads the snapshot and retur
    (`edit-snapshot` (action reprocess)) first. A snapshot that reports no state is **unknown**.
 3. Dry run: return the plan. With `apply: true`: ask Forward to compute, then read the snapshot back once and report the state.
 3a. **Disabled is not never triggered.** Before it starts anything the skill reads the organization's effective `DISABLE_FLOW_COMPUTATION` and `ADVANCED_REACHABILITY_ANALYSIS`. If `DISABLE_FLOW_COMPUTATION` is true it refuses (**failed**, nothing changed): Forward does not run the stages after reachability, so the snapshot stays UNPROCESSED and the request would give no exposure; the property is changed by an organization administrator of an on-premises Forward or by Forward support, and a snapshot picks the change up after it is reprocessed. If it is false the limits say what the API cannot rule out (a network-level override of the property, or a license without path analysis, returned by no API: **UNKNOWN**), and with `ASYNC` that Forward should have started the computation itself. If the properties cannot be read the limits say it is UNKNOWN whether flow computation is enabled; the request is not refused on a guess.
-4. The skill does not wait. Watch `inspect-snapshots` (`advanced_reachability`) until PROCESSED; then `inspect-vulnerabilities` with `internet_addressable` works if the snapshot has an internet node.
+4. The skill does not wait, and it can run for hours on a large network. To wait, run `fwdctl wait snapshot --network N --snapshot S --advanced-reachability --follow --timeout 12h` (in the background for a long run; it exits on a final state, its last line JSON) rather than polling `inspect-snapshots` in a loop of your own; the result names the command with the ids filled in. Once PROCESSED, `inspect-vulnerabilities` with `internet_addressable` works if the snapshot has an internet node.
 
 ## Undo
 

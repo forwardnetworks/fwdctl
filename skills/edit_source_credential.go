@@ -5,12 +5,13 @@ import (
 	"fmt"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/model"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
-func planCredential(ctx context.Context, s *fwd.Session, in editSourceInput) (*networkPlan, error) {
+func planCredential(ctx context.Context, s session.Session, in editSourceInput) (*networkPlan, error) {
 	var def struct {
 		Type           string `json:"type"`
 		Name           string `json:"name"`
@@ -50,11 +51,11 @@ func planCredential(ctx context.Context, s *fwd.Session, in editSourceInput) (*n
 				var err error
 				switch kind {
 				case "CLI":
-					_, err = s.Client.Credentials.DeleteCLI(ctx, in.NetworkID, in.Name)
+					_, err = s.API().Credentials.DeleteCLI(ctx, in.NetworkID, in.Name)
 				case "HTTP":
-					_, err = s.Client.Credentials.DeleteHTTP(ctx, in.NetworkID, in.Name)
+					_, err = s.API().Credentials.DeleteHTTP(ctx, in.NetworkID, in.Name)
 				case "SNMP":
-					_, err = s.Client.Credentials.DeleteSNMP(ctx, in.NetworkID, in.Name)
+					_, err = s.API().Credentials.DeleteSNMP(ctx, in.NetworkID, in.Name)
 				default:
 					err = fmt.Errorf("%w: type must be CLI, HTTP or SNMP", ErrInvalidInput)
 				}
@@ -84,33 +85,33 @@ func planCredential(ctx context.Context, s *fwd.Session, in editSourceInput) (*n
 			case "SNMP":
 				need = []string{"communityString", "password", "privacyPassword"}
 			}
-			secs, err := sourceSecrets(in, need...)
+			secs, err := sourceSecrets(s, in, need...)
 			if err != nil {
 				return nil, err
 			}
 			switch kind {
 			case "CLI":
-				req := forward.CLICredentialRequest{Type: def.Kind, Name: def.Name, Username: def.Username, Password: secs["password"].Reveal(), PrivilegedModePasswordID: def.PrivilegedID, PrivilegeLevel: def.PrivilegeLevel, AutoAssociate: def.AutoAssociate}
+				req := domain.CLICredentialRequest{Type: def.Kind, Name: def.Name, Username: def.Username, Password: secs["password"].Reveal(), PrivilegedModePasswordID: def.PrivilegedID, PrivilegeLevel: def.PrivilegeLevel, AutoAssociate: def.AutoAssociate}
 				plan.do = func(ctx context.Context) error {
-					_, _, err := s.Client.Credentials.CreateCLI(ctx, in.NetworkID, req)
+					_, _, err := s.API().Credentials.CreateCLI(ctx, in.NetworkID, req)
 					return err
 				}
 			case "HTTP":
-				req := forward.HTTPCredentialRequest{Type: def.Kind, Name: def.Name, Username: def.Username, Password: secs["password"].Reveal(), LoginType: def.LoginType, AutoAssociate: def.AutoAssociate}
+				req := domain.HTTPCredentialRequest{Type: def.Kind, Name: def.Name, Username: def.Username, Password: secs["password"].Reveal(), LoginType: def.LoginType, AutoAssociate: def.AutoAssociate}
 				plan.do = func(ctx context.Context) error {
-					_, _, err := s.Client.Credentials.CreateHTTP(ctx, in.NetworkID, req)
+					_, _, err := s.API().Credentials.CreateHTTP(ctx, in.NetworkID, req)
 					return err
 				}
 			case "SNMP":
-				req := forward.SNMPCredentialRequest{Name: def.Name, Version: forward.SNMPVersion(strings.ToUpper(def.Version)), Port: def.Port, TimeoutSec: def.TimeoutSec, AutoAssociate: def.AutoAssociate}
-				if req.Version == forward.SNMPVersionV3 {
-					req.AuthSettings = &forward.SNMPAuthSettings{Username: firstNonEmpty(def.AuthUsername, def.Username), Password: secs["password"].Reveal(), AuthType: forward.SNMPAuthType(strings.ToUpper(def.AuthType)),
-						PrivacyProtocol: forward.SNMPPrivacyProtocol(strings.ToUpper(def.PrivacyProto)), PrivacyPassword: secs["privacyPassword"].Reveal()}
+				req := domain.SNMPCredentialRequest{Name: def.Name, Version: domain.SNMPVersion(strings.ToUpper(def.Version)), Port: def.Port, TimeoutSec: def.TimeoutSec, AutoAssociate: def.AutoAssociate}
+				if req.Version == domain.SNMPVersionV3 {
+					req.AuthSettings = &domain.SNMPAuthSettings{Username: firstNonEmpty(def.AuthUsername, def.Username), Password: secs["password"].Reveal(), AuthType: domain.SNMPAuthType(strings.ToUpper(def.AuthType)),
+						PrivacyProtocol: domain.SNMPPrivacyProtocol(strings.ToUpper(def.PrivacyProto)), PrivacyPassword: secs["privacyPassword"].Reveal()}
 				} else {
 					req.CommunityString = secs["communityString"].Reveal()
 				}
 				plan.do = func(ctx context.Context) error {
-					_, _, err := s.Client.Credentials.CreateSNMP(ctx, in.NetworkID, req)
+					_, _, err := s.API().Credentials.CreateSNMP(ctx, in.NetworkID, req)
 					return err
 				}
 			default:
@@ -127,12 +128,12 @@ func planCredential(ctx context.Context, s *fwd.Session, in editSourceInput) (*n
 	case "update":
 		return planCredentialUpdate(ctx, s, in, kind, def.Name, def.Username, def.LoginType, def.PrivilegeLevel, def.AutoAssociate, def.PrivilegedID)
 	}
-	return nil, fmt.Errorf("%w: object credential takes action create, update or delete", ErrInvalidInput)
+	return nil, refuseAction(in.Object)
 }
 
 // planCredentialUpdate changes a stored credential in place: the fields given change, the rest stay. A secret (a new password, community string or key) is optional and comes from
 // secret_file or secret_env; with none, only the non-secret fields change. name (the input) is the credential id.
-func planCredentialUpdate(ctx context.Context, s *fwd.Session, in editSourceInput, kind, newName, username, loginType string, privLevel *int32, autoAssoc *bool, privID string) (*networkPlan, error) {
+func planCredentialUpdate(ctx context.Context, s session.Session, in editSourceInput, kind, newName, username, loginType string, privLevel *int32, autoAssoc *bool, privID string) (*networkPlan, error) {
 	if in.Name == "" || (kind != "CLI" && kind != "HTTP" && kind != "SNMP") {
 		return nil, fmt.Errorf("%w: update needs name (the credential id, from inspect-platform area credentials) and definition.type CLI, HTTP or SNMP", ErrInvalidInput)
 	}
@@ -165,33 +166,33 @@ func planCredentialUpdate(ctx context.Context, s *fwd.Session, in editSourceInpu
 	var curName string
 	switch kind {
 	case "CLI":
-		c, _, err := s.Client.Credentials.GetCLI(ctx, in.NetworkID, in.Name)
+		c, _, err := s.API().Credentials.GetCLI(ctx, in.NetworkID, in.Name)
 		if err != nil {
 			return nil, err
 		}
 		if c == nil {
 			return nil, nil
 		}
-		before, _ = fwd.Generic(c)
+		before, _ = model.Generic(c)
 		curName = c.Name
 	case "HTTP":
-		c, _, err := s.Client.Credentials.GetHTTP(ctx, in.NetworkID, in.Name)
+		c, _, err := s.API().Credentials.GetHTTP(ctx, in.NetworkID, in.Name)
 		if err != nil {
 			return nil, err
 		}
 		if c == nil {
 			return nil, nil
 		}
-		before, _ = fwd.Generic(c)
+		before, _ = model.Generic(c)
 		curName = c.Name
 	case "SNMP":
-		l, _, err := s.Client.Credentials.ListSNMP(ctx, in.NetworkID)
+		l, _, err := s.API().Credentials.ListSNMP(ctx, in.NetworkID)
 		if err != nil {
 			return nil, err
 		}
 		for _, c := range l {
 			if string(c.ID) == in.Name {
-				before, _ = fwd.Generic(c)
+				before, _ = model.Generic(c)
 				curName = c.Name
 			}
 		}
@@ -201,20 +202,20 @@ func planCredentialUpdate(ctx context.Context, s *fwd.Session, in editSourceInpu
 	}
 	after := map[string]any{"fields": changes}
 	if withSecret {
-		after["secret"] = fwd.SecretFromString("x")
+		after["secret"] = model.SecretFromString("x")
 	}
 	plan := &networkPlan{target: fmt.Sprintf("update %s credential %s (%s) on network %s", kind, in.Name, curName, in.NetworkID), action: "update_credential", before: before, after: after, reversible: true,
 		undo:   "update again with the before fields; a rotated secret cannot be read back, so re-enter the earlier one from its source",
 		limits: []string{"the secret, if given, is read from " + secretSource(in) + " only on apply and is never shown, logged or returned; this does not test that the device accepts it"}}
 	if in.Apply {
-		var secs map[string]fwd.Secret
+		var secs map[string]model.Secret
 		if withSecret {
 			var err error
 			switch kind {
 			case "SNMP":
-				secs, err = sourceSecrets(in, "communityString", "password", "privacyPassword")
+				secs, err = sourceSecrets(s, in, "communityString", "password", "privacyPassword")
 			default:
-				secs, err = sourceSecrets(in, "password")
+				secs, err = sourceSecrets(s, in, "password")
 			}
 			if err != nil {
 				return nil, err
@@ -237,20 +238,20 @@ func planCredentialUpdate(ctx context.Context, s *fwd.Session, in editSourceInpu
 			var err error
 			switch kind {
 			case "CLI":
-				patch := forward.CLICredentialPatch{Name: str("name"), Username: str("username"), Password: reveal("password"), PrivilegedModePasswordID: str("privilegedModePasswordId")}
+				patch := domain.CLICredentialPatch{Name: str("name"), Username: str("username"), Password: reveal("password"), PrivilegedModePasswordID: str("privilegedModePasswordId")}
 				if v, ok := changes["privilegeLevel"].(int32); ok {
 					patch.PrivilegeLevel = &v
 				}
 				if v, ok := changes["autoAssociate"].(bool); ok {
 					patch.AutoAssociate = &v
 				}
-				_, _, err = s.Client.Credentials.UpdateCLI(ctx, in.NetworkID, in.Name, patch)
+				_, _, err = s.API().Credentials.UpdateCLI(ctx, in.NetworkID, in.Name, patch)
 			case "HTTP":
-				patch := forward.HTTPCredentialPatch{Name: str("name"), Username: str("username"), Password: reveal("password"), LoginType: str("loginType")}
+				patch := domain.HTTPCredentialPatch{Name: str("name"), Username: str("username"), Password: reveal("password"), LoginType: str("loginType")}
 				if v, ok := changes["autoAssociate"].(bool); ok {
 					patch.AutoAssociate = &v
 				}
-				_, err = s.Client.Credentials.UpdateHTTP(ctx, in.NetworkID, in.Name, patch)
+				_, err = s.API().Credentials.UpdateHTTP(ctx, in.NetworkID, in.Name, patch)
 			case "SNMP":
 				patch := map[string]any{}
 				if v := str("name"); v != nil {
@@ -268,7 +269,7 @@ func planCredentialUpdate(ctx context.Context, s *fwd.Session, in editSourceInpu
 				if v, ok := changes["autoAssociate"].(bool); ok {
 					patch["autoAssociate"] = v
 				}
-				_, err = s.Client.Credentials.UpdateSNMP(ctx, in.NetworkID, in.Name, patch)
+				_, err = s.API().Credentials.UpdateSNMP(ctx, in.NetworkID, in.Name, patch)
 			}
 			return err
 		}
@@ -280,18 +281,18 @@ func planCredentialUpdate(ctx context.Context, s *fwd.Session, in editSourceInpu
 			user, _ := changes["username"].(string)
 			switch kind {
 			case "CLI":
-				c, _, err := s.Client.Credentials.GetCLI(ctx, in.NetworkID, in.Name)
+				c, _, err := s.API().Credentials.GetCLI(ctx, in.NetworkID, in.Name)
 				if err != nil || c == nil {
 					return false, nil, err
 				}
-				g, _ := fwd.Generic(c)
+				g, _ := model.Generic(c)
 				return c.Name == want && (user == "" || c.Username == user), g, nil
 			case "HTTP":
-				c, _, err := s.Client.Credentials.GetHTTP(ctx, in.NetworkID, in.Name)
+				c, _, err := s.API().Credentials.GetHTTP(ctx, in.NetworkID, in.Name)
 				if err != nil || c == nil {
 					return false, nil, err
 				}
-				g, _ := fwd.Generic(c)
+				g, _ := model.Generic(c)
 				return c.Name == want && (user == "" || c.Username == user), g, nil
 			}
 			return credentialExists(ctx, s, in.NetworkID, kind, want)
@@ -310,11 +311,11 @@ func secretSource(in editSourceInput) string {
 	return "secret_file or secret_env (not given yet: apply needs one)"
 }
 
-func credentialExists(ctx context.Context, s *fwd.Session, network, kind, name string) (bool, any, error) {
+func credentialExists(ctx context.Context, s session.Session, network, kind, name string) (bool, any, error) {
 	var names []string
 	switch kind {
 	case "CLI":
-		l, _, err := s.Client.Credentials.ListCLI(ctx, network)
+		l, _, err := s.API().Credentials.ListCLI(ctx, network)
 		if err != nil {
 			return false, nil, err
 		}
@@ -322,7 +323,7 @@ func credentialExists(ctx context.Context, s *fwd.Session, network, kind, name s
 			names = append(names, c.Name)
 		}
 	case "HTTP":
-		l, _, err := s.Client.Credentials.ListHTTP(ctx, network)
+		l, _, err := s.API().Credentials.ListHTTP(ctx, network)
 		if err != nil {
 			return false, nil, err
 		}
@@ -330,7 +331,7 @@ func credentialExists(ctx context.Context, s *fwd.Session, network, kind, name s
 			names = append(names, c.Name)
 		}
 	case "SNMP":
-		l, _, err := s.Client.Credentials.ListSNMP(ctx, network)
+		l, _, err := s.API().Credentials.ListSNMP(ctx, network)
 		if err != nil {
 			return false, nil, err
 		}

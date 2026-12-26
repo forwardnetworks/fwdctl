@@ -5,28 +5,30 @@ import (
 	"fmt"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
+	"github.com/forwardnetworks/forward-go-sdk/ports"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/model"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // planSase creates, changes, deletes or tests a Zscaler SASE setup of the network (Preview routes, read from Forward's source through the SDK). The ZPA
 // login is an HTTP LOGIN credential that already exists (httpCredId) and a SCIM endpoint's an API_KEY one, so no secret is read here. A test only queues
 // a collector task; its result lands on the setup later (inspect-platform area sase_setups).
-func planSase(ctx context.Context, s *fwd.Session, in editSourceInput) (*networkPlan, error) {
+func planSase(ctx context.Context, s session.Session, in editSourceInput) (*networkPlan, error) {
 	if err := noSecretInputs(in); err != nil {
 		return nil, err
 	}
 	var def struct {
-		Name               string                       `json:"name"`
-		BaseURL            *string                      `json:"baseUrl"`
-		HTTPCredID         *string                      `json:"httpCredId"`
-		CollectorID        *string                      `json:"collectorId"`
-		Collect            *bool                        `json:"collect"`
-		AppConnectorSetups *[]forward.AppConnectorSetup `json:"appConnectorSetups"`
-		ScimConfigs        *[]forward.ScimConfig        `json:"scimConfigs"`
-		Connectors         bool                         `json:"connectors"`
-		ConnectorID        string                       `json:"connectorId"`
+		Name               string                      `json:"name"`
+		BaseURL            *string                     `json:"baseUrl"`
+		HTTPCredID         *string                     `json:"httpCredId"`
+		CollectorID        *string                     `json:"collectorId"`
+		Collect            *bool                       `json:"collect"`
+		AppConnectorSetups *[]domain.AppConnectorSetup `json:"appConnectorSetups"`
+		ScimConfigs        *[]domain.ScimConfig        `json:"scimConfigs"`
+		Connectors         bool                        `json:"connectors"`
+		ConnectorID        string                      `json:"connectorId"`
 	}
 	if in.Action != "delete" {
 		if err := decodeDefinition(in.Definition, &def, "name, baseUrl (the ZPA API base), httpCredId (an HTTP LOGIN credential: client id and secret), collectorId, collect, appConnectorSetups [{connectorId, name, host, collectionType SSH|MANUAL, port, credentialId, jumpServerId, locationId, collect}], scimConfigs [{url, httpCredId (API_KEY)}]; for test: name, and connectors: true or connectorId"); err != nil {
@@ -35,9 +37,9 @@ func planSase(ctx context.Context, s *fwd.Session, in editSourceInput) (*network
 	}
 	def.Name = strings.ToLower(strings.TrimSpace(def.Name))
 	target := strings.ToLower(strings.TrimSpace(firstNonEmpty(in.Name, def.Name)))
-	get := func(ctx context.Context, name string) (*forward.ZscalerSetup, error) {
-		x, _, err := s.Client.SaseSetups.Get(ctx, in.NetworkID, name)
-		if err != nil && forward.IsStatus(err, 404) {
+	get := func(ctx context.Context, name string) (*domain.ZscalerSetup, error) {
+		x, _, err := s.API().SaseSetups.Get(ctx, in.NetworkID, name)
+		if err != nil && ports.IsStatus(err, 404) {
 			return nil, nil
 		}
 		return x, err
@@ -48,13 +50,13 @@ func planSase(ctx context.Context, s *fwd.Session, in editSourceInput) (*network
 		}
 		return *p
 	}
-	shown := func(name string, want func(forward.ZscalerSetup) bool) func(context.Context) (bool, any, error) {
+	shown := func(name string, want func(domain.ZscalerSetup) bool) func(context.Context) (bool, any, error) {
 		return func(ctx context.Context) (bool, any, error) {
 			x, err := get(ctx, name)
 			if err != nil || x == nil {
 				return false, nil, err
 			}
-			g, _ := fwd.Generic(*x)
+			g, _ := model.Generic(*x)
 			return want(*x), g, nil
 		}
 	}
@@ -69,7 +71,7 @@ func planSase(ctx context.Context, s *fwd.Session, in editSourceInput) (*network
 		} else if cur != nil {
 			return nil, fmt.Errorf("%w: a SASE setup named %q already exists: use action update", ErrInvalidInput, def.Name)
 		}
-		setup := forward.ZscalerSetup{Name: def.Name, BaseURL: str(def.BaseURL), HTTPCredID: str(def.HTTPCredID), CollectorID: forward.Identifier(str(def.CollectorID)), Collect: def.Collect}
+		setup := domain.ZscalerSetup{Name: def.Name, BaseURL: str(def.BaseURL), HTTPCredID: str(def.HTTPCredID), CollectorID: domain.Identifier(str(def.CollectorID)), Collect: def.Collect}
 		if def.AppConnectorSetups != nil {
 			setup.AppConnectorSetups = *def.AppConnectorSetups
 		}
@@ -80,7 +82,7 @@ func planSase(ctx context.Context, s *fwd.Session, in editSourceInput) (*network
 			undo:   "delete the setup (object sase_setup action delete; the credentials it uses are not deleted)",
 			limits: []string{notTested, "Forward saves the setup first and then queues its tests: with no online collector it answers 400 although the setup now exists, so a failed create is read back before it is reported"},
 			do: func(ctx context.Context) error {
-				_, _, err := s.Client.SaseSetups.Create(ctx, in.NetworkID, setup)
+				_, _, err := s.API().SaseSetups.Create(ctx, in.NetworkID, setup)
 				if err != nil {
 					if x, gerr := get(ctx, def.Name); gerr == nil && x != nil {
 						return nil // saved; only the queued test failed (no online collector): the read-back proves the setup
@@ -88,7 +90,7 @@ func planSase(ctx context.Context, s *fwd.Session, in editSourceInput) (*network
 				}
 				return err
 			},
-			verify: shown(def.Name, func(x forward.ZscalerSetup) bool { return x.Name == def.Name })}, nil
+			verify: shown(def.Name, func(x domain.ZscalerSetup) bool { return x.Name == def.Name })}, nil
 	case "update":
 		x, err := get(ctx, target)
 		if err != nil {
@@ -97,7 +99,7 @@ func planSase(ctx context.Context, s *fwd.Session, in editSourceInput) (*network
 		if x == nil {
 			return nil, nil
 		}
-		patch := forward.ZscalerSetupPatch{BaseURL: def.BaseURL, HTTPCredID: def.HTTPCredID, CollectorID: def.CollectorID, Collect: def.Collect, ScimConfigs: def.ScimConfigs}
+		patch := domain.ZscalerSetupPatch{BaseURL: def.BaseURL, HTTPCredID: def.HTTPCredID, CollectorID: def.CollectorID, Collect: def.Collect, ScimConfigs: def.ScimConfigs}
 		if def.Name != "" && def.Name != x.Name && in.Name != "" {
 			n := def.Name
 			patch.Name = &n
@@ -105,11 +107,11 @@ func planSase(ctx context.Context, s *fwd.Session, in editSourceInput) (*network
 		var limits []string
 		if def.AppConnectorSetups != nil {
 			// the list is replaced whole and Forward stores each connector's test result as sent: carry the saved result over for a connector that stays
-			saved := map[string]*forward.ConnectivityResult{}
+			saved := map[string]*domain.ConnectivityResult{}
 			for _, c := range x.AppConnectorSetups {
 				saved[c.ConnectorID] = c.TestResult
 			}
-			list := append([]forward.AppConnectorSetup(nil), (*def.AppConnectorSetups)...)
+			list := append([]domain.AppConnectorSetup(nil), (*def.AppConnectorSetups)...)
 			for i := range list {
 				if list[i].TestResult == nil {
 					list[i].TestResult = saved[list[i].ConnectorID]
@@ -125,7 +127,7 @@ func planSase(ctx context.Context, s *fwd.Session, in editSourceInput) (*network
 			return nil, fmt.Errorf("%w: update changes only what is given: name (with the setup to change in name at the top level), baseUrl, httpCredId, collectorId, collect, appConnectorSetups, scimConfigs", ErrInvalidInput)
 		}
 		limits = append(limits, "httpCredId, collectorId and collect cannot be cleared here (the SDK cannot send the null Forward reads as clear): set them to another value, or change them in the Forward UI", notTested)
-		before, _ := fwd.Generic(*x)
+		before, _ := model.Generic(*x)
 		final := x.Name
 		if patch.Name != nil {
 			final = *patch.Name
@@ -133,10 +135,10 @@ func planSase(ctx context.Context, s *fwd.Session, in editSourceInput) (*network
 		return &networkPlan{target: fmt.Sprintf("change SASE setup %q on network %s", x.Name, in.NetworkID), action: "update_sase_setup", before: before, after: patch, reversible: true,
 			undo: "update again with the before values (connectors and SCIM endpoints as listed in before)", limits: limits,
 			do: func(ctx context.Context) error {
-				_, _, err := s.Client.SaseSetups.Patch(ctx, in.NetworkID, x.Name, patch)
+				_, _, err := s.API().SaseSetups.Patch(ctx, in.NetworkID, x.Name, patch)
 				return err
 			},
-			verify: shown(final, func(y forward.ZscalerSetup) bool {
+			verify: shown(final, func(y domain.ZscalerSetup) bool {
 				return (patch.BaseURL == nil || strings.Contains(*patch.BaseURL, hostOf(y.BaseURL))) && (patch.AppConnectorSetups == nil || len(y.AppConnectorSetups) == len(*patch.AppConnectorSetups))
 			})}, nil
 	case "delete":
@@ -147,12 +149,12 @@ func planSase(ctx context.Context, s *fwd.Session, in editSourceInput) (*network
 		if x == nil {
 			return nil, nil
 		}
-		before, _ := fwd.Generic(*x)
+		before, _ := model.Generic(*x)
 		return &networkPlan{target: fmt.Sprintf("delete SASE setup %q from network %s", x.Name, in.NetworkID), action: "delete_sase_setup", before: before, reversible: false, confirm: x.Name,
 			undo:   "none: create it again from the before values (its saved test results are lost; the credentials it used are not deleted)",
 			limits: []string{fmt.Sprintf("the setup's %d App Connector(s) stop being collected from the next collection", len(x.AppConnectorSetups))},
 			do: func(ctx context.Context) error {
-				_, err := s.Client.SaseSetups.Delete(ctx, in.NetworkID, x.Name)
+				_, err := s.API().SaseSetups.Delete(ctx, in.NetworkID, x.Name)
 				return err
 			},
 			verify: func(ctx context.Context) (bool, any, error) {
@@ -162,7 +164,7 @@ func planSase(ctx context.Context, s *fwd.Session, in editSourceInput) (*network
 	case "test":
 		return planSaseTest(ctx, s, in, def.Name, def.Connectors, def.ConnectorID)
 	}
-	return nil, fmt.Errorf("%w: object sase_setup takes action create, update, delete or test (name at the top level is the setup to update or delete)", ErrInvalidInput)
+	return nil, refuseAction(in.Object)
 }
 
 // hostOf is the host part of a URL (Forward keeps only the host of baseUrl).
@@ -175,25 +177,25 @@ func hostOf(u string) string {
 }
 
 // planSaseTest queues a test of the tenant, every App Connector, or one; it changes no setting.
-func planSaseTest(ctx context.Context, s *fwd.Session, in editSourceInput, name string, connectors bool, connectorID string) (*networkPlan, error) {
+func planSaseTest(ctx context.Context, s session.Session, in editSourceInput, name string, connectors bool, connectorID string) (*networkPlan, error) {
 	if name == "" {
 		return nil, fmt.Errorf("%w: test needs definition.name, the SASE setup", ErrInvalidInput)
 	}
 	if connectors && connectorID != "" {
 		return nil, fmt.Errorf("%w: give connectors: true or connectorId, not both", ErrInvalidInput)
 	}
-	setup, _, err := s.Client.SaseSetups.Get(ctx, in.NetworkID, name)
+	setup, _, err := s.API().SaseSetups.Get(ctx, in.NetworkID, name)
 	if err != nil {
 		return nil, err
 	}
 	what, call := "the Zscaler tenant", func(ctx context.Context) error {
-		_, e := s.Client.SaseSetups.TestSetup(ctx, in.NetworkID, name)
+		_, e := s.API().SaseSetups.TestSetup(ctx, in.NetworkID, name)
 		return e
 	}
 	switch {
 	case connectors:
 		what, call = fmt.Sprintf("its %d App Connector(s)", len(setup.AppConnectorSetups)), func(ctx context.Context) error {
-			_, e := s.Client.SaseSetups.TestConnectors(ctx, in.NetworkID, name)
+			_, e := s.API().SaseSetups.TestConnectors(ctx, in.NetworkID, name)
 			return e
 		}
 	case connectorID != "":
@@ -205,7 +207,7 @@ func planSaseTest(ctx context.Context, s *fwd.Session, in editSourceInput, name 
 			return nil, fmt.Errorf("%w: setup %s lists no connector %s (inspect-platform area sase_setups shows its connectors)", ErrInvalidInput, name, connectorID)
 		}
 		what, call = "App Connector "+connectorID, func(ctx context.Context) error {
-			_, e := s.Client.SaseSetups.TestConnector(ctx, in.NetworkID, name, connectorID)
+			_, e := s.API().SaseSetups.TestConnector(ctx, in.NetworkID, name, connectorID)
 			return e
 		}
 	}

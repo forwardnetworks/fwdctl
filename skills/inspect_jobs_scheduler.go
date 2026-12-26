@@ -6,18 +6,18 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // schedulerView is inspect-jobs state scheduler: the job scheduler's debug view (needs ADMINISTER_SYSTEM: a system administrator, and on some deployments an organization administrator), grouped to one row per organization, worker type, job type, worker class (REGULAR or LARGE) and task status
 // (INITIALIZED, QUEUED, RUNNING). It answers "is this organization's Predict running or waiting, and in which worker class". It is a point-in-time dump with no stability promise, not a history of transitions, and it
 // does not carry the per-organization worker cap (that is backend configuration with no route).
-func schedulerView(ctx context.Context, s *fwd.Session, cx result.Context, match string, limit, offset int) (result.Result, error) {
-	view, _, err := s.Client.Jobs.DebugView(ctx)
+func schedulerView(ctx context.Context, s session.Session, cx result.Context, match string, limit, offset int) (result.Result, error) {
+	view, _, err := s.API().Jobs.DebugView(ctx)
 	if err != nil {
 		reason := "GET /api/debug/jobs failed: " + err.Error()
-		if fwd.Status(err) == 403 {
+		if session.Status(err) == 403 {
 			reason = "Forward refused the scheduler view (403): it needs ADMINISTER_SYSTEM (a system administrator; on some deployments an organization administrator has it); " + err.Error()
 		}
 		return result.NewUnknown(inspectJobsName, "The scheduler's jobs could not be read", cx, []string{reason + "; nothing is known about the queue"}, result.Options{})

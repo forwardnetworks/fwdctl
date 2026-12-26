@@ -5,16 +5,16 @@ import (
 	"fmt"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // orgLicenseRows reads one named organization's stored licenses (Forward support, SaaS only): each license with its tier, dates, whether it has been activated (signed), whether
 // the support UI would call it Available, and, for an Available tier license, what activating it is expected to do. The preview applies the rule a field session read from Forward's
 // source (nothing is activated or changed here): a stacking tier license needs the org's tier (that of its active, signed, non-trial licenses) to be empty or equal; a replacing one skips that check.
-func orgLicenseRows(ctx context.Context, s *fwd.Session, orgID string) ([]any, []string, error) {
-	list, _, err := s.Client.Licensing.ListForOrg(ctx, orgID)
+func orgLicenseRows(ctx context.Context, s session.Session, orgID string) ([]any, []string, error) {
+	list, _, err := s.API().Licensing.ListForOrg(ctx, orgID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -65,7 +65,7 @@ func orgLicenseRows(ctx context.Context, s *fwd.Session, orgID string) ([]any, [
 	return rows, lim, nil
 }
 
-func licensePreview(l *forward.License, orgTier string) string {
+func licensePreview(l *domain.License, orgTier string) string {
 	switch {
 	case l.Replaces == nil:
 		return "not previewed: only tier licenses state whether they replace or stack"
@@ -79,7 +79,7 @@ func licensePreview(l *forward.License, orgTier string) string {
 }
 
 // licenseState is the plain state of a stored license: Forward's status is date-based and keeps saying ACTIVE for an invalidated one.
-func licenseState(d forward.LicenseDetails) string {
+func licenseState(d domain.LicenseDetails) string {
 	switch {
 	case d.Invalidated:
 		return "INVALIDATED"

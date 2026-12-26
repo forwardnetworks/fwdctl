@@ -6,10 +6,12 @@ import (
 	"sort"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/model"
+	"github.com/forwardnetworks/fwdctl/modelport"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const (
@@ -61,7 +63,7 @@ const maxLastCollectedSnapshots = 5
 
 // addLastCollected sets, on each failed-device row, the newest earlier processed snapshot in which the device completed (up to maxLastCollectedSnapshots are read, newest first). A device that completed in none of them says so, which
 // is not proof it never collected.
-func addLastCollected(ctx context.Context, s *fwd.Session, networkID, currentSnapshot string, kept []map[string]any, limits *[]string) {
+func addLastCollected(ctx context.Context, s session.Session, networkID, currentSnapshot string, kept []map[string]any, limits *[]string) {
 	if len(kept) == 0 || currentSnapshot == "" {
 		return
 	}
@@ -70,14 +72,14 @@ func addLastCollected(ctx context.Context, s *fwd.Session, networkID, currentSna
 		*limits = append(*limits, "the earlier snapshots could not be listed ("+err.Error()+"), so when each failed device last collected is not shown")
 		return
 	}
-	var earlier []forward.Snapshot
+	var earlier []domain.Snapshot
 	for _, sn := range snaps {
-		if string(sn.ID) != currentSnapshot && fwd.IsReady(&sn) && !sn.IsPredicted && !sn.IsDraft {
+		if string(sn.ID) != currentSnapshot && session.IsReady(&sn) && !sn.IsPredicted && !sn.IsDraft {
 			earlier = append(earlier, sn)
 		}
 	}
 	// only snapshots older than the current one
-	var cur forward.Snapshot
+	var cur domain.Snapshot
 	for _, sn := range snaps {
 		if string(sn.ID) == currentSnapshot {
 			cur = sn
@@ -148,9 +150,9 @@ func firstLine(s string) string {
 
 // failureDevices is view devices: which devices failed, why, and (for processing failures, when the caller may read them) Forward's
 // exception for them. It filters by category (credentials, network_path, device_session, unclassified, processing), type or device.
-func failureDevices(ctx context.Context, s *fwd.Session, in collectionInput, cx result.Context) (result.Result, error) {
+func failureDevices(ctx context.Context, s session.Session, in collectionInput, cx result.Context) (result.Result, error) {
 	sid := cx.SnapshotID
-	rows, _, trunc, err := s.RunNQEAll(ctx, in.NetworkID, fwd.SnapshotID(cx), failedDevicesQuery, maxModelRows)
+	rows, _, trunc, err := s.RunNQEAll(ctx, in.NetworkID, modelport.SnapshotID(cx), failedDevicesQuery, maxModelRows)
 	if err != nil {
 		return result.Result{}, err
 	}
@@ -165,7 +167,7 @@ func failureDevices(ctx context.Context, s *fwd.Session, in collectionInput, cx 
 		typ := failureType(str(r["reason"]))
 		cat := "processing"
 		if str(r["stage"]) == "collection" {
-			cat = fwd.FailureCategory(typ)
+			cat = model.FailureCategory(typ)
 		}
 		byType[typ]++
 		byCategory[cat]++
@@ -187,9 +189,9 @@ func failureDevices(ctx context.Context, s *fwd.Session, in collectionInput, cx 
 	})
 	byPlatform, ulimits := explainUnsupported(ctx, s, in.NetworkID, kept)
 	limits = append(limits, ulimits...)
-	addLastCollected(ctx, s, in.NetworkID, fwd.SnapshotID(cx), kept, &limits)
+	addLastCollected(ctx, s, in.NetworkID, modelport.SnapshotID(cx), kept, &limits)
 	// the metrics count every failed device; the model lists only devices Forward built a record for
-	m, merr := s.SnapshotMetrics(ctx, fwd.SnapshotID(cx))
+	m, merr := s.SnapshotMetrics(ctx, modelport.SnapshotID(cx))
 	want := -1
 	if merr == nil {
 		want = sum(m.CollectionFailures) + sum(m.ProcessingFailures)
@@ -230,7 +232,7 @@ func failureDevices(ctx context.Context, s *fwd.Session, in collectionInput, cx 
 	}
 	// Forward's exception for each processing failure type: the device names and the head of its stack trace (the parser's message)
 	if processingKept > 0 {
-		exc, readable, eerr := s.SnapshotExceptions(ctx, fwd.SnapshotID(cx))
+		exc, readable, eerr := s.SnapshotExceptions(ctx, modelport.SnapshotID(cx))
 		switch {
 		case eerr != nil:
 			return result.Result{}, eerr
@@ -272,8 +274,8 @@ func failureDevices(ctx context.Context, s *fwd.Session, in collectionInput, cx 
 
 // unmodelledNeighbors is view neighbors: the neighbours Forward sees (CDP, LLDP, iBGP, OSPF) but does not model, each marked when a
 // modelled device peers with it over BGP, which is how an unmodelled upstream shows up.
-func unmodelledNeighbors(ctx context.Context, s *fwd.Session, in collectionInput, cx result.Context) (result.Result, error) {
-	missing, err := s.MissingDevices(ctx, in.NetworkID, fwd.SnapshotID(cx))
+func unmodelledNeighbors(ctx context.Context, s session.Session, in collectionInput, cx result.Context) (result.Result, error) {
+	missing, err := s.MissingDevices(ctx, in.NetworkID, modelport.SnapshotID(cx))
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr == nil {
 			// a timeout against Forward, not a cancelled request: this one call can take minutes on a very large network, raise FORWARD_TIMEOUT rather than retry blind
@@ -287,7 +289,7 @@ func unmodelledNeighbors(ctx context.Context, s *fwd.Session, in collectionInput
 	}
 	var limits []string
 	byAddr, byName := map[string][]map[string]any{}, map[string][]map[string]any{}
-	bgp, _, trunc, err := s.RunNQEAll(ctx, in.NetworkID, fwd.SnapshotID(cx), bgpNeighborQuery, maxModelRows)
+	bgp, _, trunc, err := s.RunNQEAll(ctx, in.NetworkID, modelport.SnapshotID(cx), bgpNeighborQuery, maxModelRows)
 	bgpKnown := err == nil
 	if err != nil {
 		limits = append(limits, "bgp_peer could not be derived (the BGP neighbors could not be read: "+err.Error()+"), so it is null")
@@ -346,7 +348,7 @@ const (
 )
 
 // deviceLog is view logs: a window of one device's collection log at or above a level (default WARN).
-func deviceLog(ctx context.Context, s *fwd.Session, in collectionInput, cx result.Context) (result.Result, error) {
+func deviceLog(ctx context.Context, s session.Session, in collectionInput, cx result.Context) (result.Result, error) {
 	level := strings.ToUpper(in.Failure)
 	if level == "" {
 		level = "WARN"
@@ -359,8 +361,8 @@ func deviceLog(ctx context.Context, s *fwd.Session, in collectionInput, cx resul
 	if strings.TrimSpace(in.Device) == "" {
 		return result.Result{}, fmt.Errorf("%w: view logs needs device (the name the device was collected under)", ErrInvalidInput)
 	}
-	scan, err := s.SnapshotLogScan(ctx, fwd.SnapshotID(cx), in.Device, level, maxLogBytes, maxLogScanBytes)
-	if fwd.NotFound(err) || fwd.NotAcceptable(err) {
+	scan, err := s.SnapshotLogScan(ctx, modelport.SnapshotID(cx), in.Device, level, maxLogBytes, maxLogScanBytes)
+	if session.NotFound(err) || session.NotAcceptable(err) {
 		return result.NewUnknown(collectionFailureName, "Forward holds no collection log for this snapshot", cx,
 			[]string{"Forward answered 404 or 406 for the log: an imported, forked or reprocessed snapshot keeps no collection log (a 406 is Forward refusing its own JSON error page for a text request, so the real cause is not stated); nothing was read. The log of the snapshot that was collected is the one to ask for"}, result.Options{NextActions: []string{"inspect-snapshots"}})
 	}
@@ -412,10 +414,10 @@ func noneIsNil(e string) any {
 // collectorExceptions is view exceptions: the exceptions the collectors hit while collecting the snapshot (deduplicated by Forward), each with the head of its stack trace, how many
 // times it happened, and which devices (or cloud accounts) it happened on. It is where an error a collector ignored (a quota call that returned 400, a permission that was missing)
 // shows up even though the collection finished and the account reads as collected.
-func collectorExceptions(ctx context.Context, s *fwd.Session, in collectionInput, cx result.Context) (result.Result, error) {
+func collectorExceptions(ctx context.Context, s session.Session, in collectionInput, cx result.Context) (result.Result, error) {
 	lim := int32(200)
 	occ := int32(50)
-	ex, _, err := s.Client.Snapshots.CollectionExceptions(ctx, fwd.SnapshotID(cx), forward.CollectionExceptionOptions{Limit: &lim, OccurrencesLimit: &occ})
+	ex, _, err := s.API().Snapshots.CollectionExceptions(ctx, modelport.SnapshotID(cx), domain.CollectionExceptionOptions{Limit: &lim, OccurrencesLimit: &occ})
 	if err != nil {
 		if dr, ok := denialResult(collectionFailureName, err, cx, "read the collectors' exceptions"); ok {
 			return dr, nil

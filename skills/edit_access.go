@@ -7,11 +7,11 @@ import (
 	"sort"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
 	"github.com/forwardnetworks/fwdctl/knowledge"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const editAccessName = "edit-access"
@@ -40,7 +40,7 @@ type editAccessInput struct {
 // editAccess manages users and access control groups: create, disable, delete, grant or revoke organization admin, set a network role for a user or a group, and define groups.
 // Dry run unless apply; before, after and undo are recorded; an organization administrator is needed (MANAGE_USER_ACCOUNTS), and what Forward would refuse is refused here first
 // with the reason. It never reads or prints a password back.
-func editAccess(ctx context.Context, s *fwd.Session, raw json.RawMessage) (result.Result, error) {
+func editAccess(ctx context.Context, s session.Session, raw json.RawMessage) (result.Result, error) {
 	var in editAccessInput
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return result.Result{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
@@ -50,7 +50,7 @@ func editAccess(ctx context.Context, s *fwd.Session, raw json.RawMessage) (resul
 	if in.Apply {
 		mode = result.ModeApplied
 	}
-	me, err := session(ctx, s)
+	me, err := currentSession(ctx, s)
 	if err != nil {
 		return accessError(err, cx, "read this login's roles before changing access")
 	}
@@ -114,6 +114,17 @@ func editAccess(ctx context.Context, s *fwd.Session, raw json.RawMessage) (resul
 		return result.Result{}, fmt.Errorf("the change failed and nothing is known to have changed: %w", err)
 	}
 	ch.Applied = true
+	if plan.stillThere != nil {
+		still, rerr := plan.stillThere()
+		if rerr != nil {
+			return result.Build(editAccessName, result.Unknown, fmt.Sprintf("Forward accepted the change (%s), but it could not be read back to confirm it: %v. The change was sent and is not confirmed: read the current state (inspect-access) before running it again. Undo: %s", plan.describe, rerr, ch.Undo), result.NoBasis, cx,
+				result.Options{Mode: result.ModeApplied, Changes: []result.Change{ch}, Limits: append(limits, "the read-back failed, so whether it is gone is not known; do not run this again before reading the current state"), Evidence: ev, NextActions: []string{"inspect-access"}})
+		}
+		if still != "" {
+			return result.Build(editAccessName, result.Failed, fmt.Sprintf("Forward accepted the change but reading it back shows %s. Undo: %s", still, ch.Undo), result.Deterministic, cx,
+				result.Options{Mode: result.ModeApplied, Changes: []result.Change{ch}, Limits: limits, Evidence: ev})
+		}
+	}
 	if plan.verify != nil {
 		if msg := plan.verify(); msg != "" {
 			return result.Build(editAccessName, result.Failed, fmt.Sprintf("Forward accepted the change but reading it back shows %s. Undo: %s", msg, ch.Undo), result.Deterministic, cx,
@@ -131,16 +142,18 @@ type accessPlan struct {
 	limits                                                []string
 	apply                                                 func() error
 	verify                                                func() string // "" when the read-back matches
+	// stillThere is a delete's read-back, in place of verify: what is still there ("" when it is gone), or the error that left it unknown.
+	stillThere func() (string, error)
 }
 
 func isSSO(source string) bool { s := strings.ToUpper(source); return s == "SAML" || s == "LDAP" }
 
-func findUser(ctx context.Context, s *fwd.Session, q string) (*forward.UserWithRoles, error) {
-	users, _, err := s.Client.Users.ListWithRoles(ctx)
+func findUser(ctx context.Context, s session.Session, q string) (*domain.UserWithRoles, error) {
+	users, _, err := s.API().Users.ListWithRoles(ctx)
 	if err != nil {
 		return nil, err
 	}
-	var hit []*forward.UserWithRoles
+	var hit []*domain.UserWithRoles
 	for i := range users {
 		u := &users[i]
 		if strings.EqualFold(string(u.ID), q) || strings.EqualFold(u.Username, q) || strings.EqualFold(u.Email, q) {
@@ -156,7 +169,7 @@ func findUser(ctx context.Context, s *fwd.Session, q string) (*forward.UserWithR
 	return nil, nil
 }
 
-func planUserAction(ctx context.Context, s *fwd.Session, me *forward.UserSession, in editAccessInput) (*accessPlan, error) {
+func planUserAction(ctx context.Context, s session.Session, me *domain.UserSession, in editAccessInput) (*accessPlan, error) {
 	if in.Action == "create_user" {
 		if !strings.Contains(in.User, "@") || in.Password == "" {
 			return nil, fmt.Errorf("%w: create_user needs user (the new user's email, which is also the username) and password (a temporary one: the user changes it at first sign-in)", ErrInvalidInput)
@@ -171,7 +184,7 @@ func planUserAction(ctx context.Context, s *fwd.Session, me *forward.UserSession
 			after: map[string]any{"username": uname, "enabled": in.Enabled == nil || *in.Enabled, "roles": "none: grant one with set_network_role or set_org_admin"},
 			undo:  "delete_user " + uname + " (with confirm)", limits: []string{"creates a LOCAL user only: single sign-on users are created by their first sign-in and get roles from their groups", "the password is never read back or shown"},
 			apply: func() error {
-				_, _, err := s.Client.Users.Create(ctx, forward.UserCreateRequest{Email: in.User, Password: in.Password, Enabled: in.Enabled})
+				_, _, err := s.API().Users.Create(ctx, domain.UserCreateRequest{Email: in.User, Password: in.Password, Enabled: in.Enabled})
 				return err
 			},
 			verify: func() string {
@@ -197,7 +210,7 @@ func planUserAction(ctx context.Context, s *fwd.Session, me *forward.UserSession
 	p := &accessPlan{target: "user " + u.Username, before: state}
 	switch in.Action {
 	case "set_user":
-		patch := forward.UserPatch{}
+		patch := domain.UserPatch{}
 		after := map[string]any{}
 		for k, v := range state {
 			after[k] = v
@@ -217,7 +230,7 @@ func planUserAction(ctx context.Context, s *fwd.Session, me *forward.UserSession
 			p.confirm = u.Username
 			p.limits = append(p.limits, "this user is an organization administrator: disabling ends their sessions")
 		}
-		p.apply = func() error { _, _, err := s.Client.Users.Patch(ctx, id, patch); return err }
+		p.apply = func() error { _, _, err := s.API().Users.Patch(ctx, id, patch); return err }
 		p.verify = func() string {
 			n, err := findUser(ctx, s, id)
 			if err != nil || n == nil {
@@ -242,17 +255,18 @@ func planUserAction(ctx context.Context, s *fwd.Session, me *forward.UserSession
 		if isSSO(u.AuthSource) {
 			p.limits = append(p.limits, fmt.Sprintf("%s signs in through %s: the account is recreated at their next sign-in with the roles their groups grant", u.Username, u.AuthSource))
 		}
-		p.apply = func() error { _, err := s.Client.Users.Delete(ctx, id); return err }
-		p.verify = func() string {
-			if n, err := findUser(ctx, s, id); err == nil && n != nil {
-				return "the user still exists"
+		p.apply = func() error { _, err := s.API().Users.Delete(ctx, id); return err }
+		p.stillThere = func() (string, error) {
+			n, err := findUser(ctx, s, id)
+			if err != nil || n == nil {
+				return "", err
 			}
-			return ""
+			return "the user still exists", nil
 		}
 	case "reset_2fa":
 		p.describe, p.confirm, p.after = fmt.Sprintf("reset two-factor authentication for %s", u.Username), u.Username, map[string]any{"two_factor": "not set up"}
 		p.noUndo = "cannot be undone: the user must enrol a second factor again (their trusted devices are also cleared)"
-		p.apply = func() error { _, err := s.Client.Users.Reset2FA(ctx, id); return err }
+		p.apply = func() error { _, err := s.API().Users.Reset2FA(ctx, id); return err }
 	case "set_org_admin":
 		if in.Admin == nil {
 			return nil, fmt.Errorf("%w: set_org_admin needs admin true or false", ErrInvalidInput)
@@ -264,7 +278,7 @@ func planUserAction(ctx context.Context, s *fwd.Session, me *forward.UserSession
 		if *in.Admin {
 			p.describe, p.after = fmt.Sprintf("make %s an organization administrator (every operation on every network, including user management)", u.Username), map[string]any{"org_admin": true}
 			p.undo = "set_org_admin " + u.Username + " admin=false (with confirm)"
-			p.apply = func() error { _, err := s.Client.Users.GrantOrgAdmin(ctx, id); return err }
+			p.apply = func() error { _, err := s.API().Users.GrantOrgAdmin(ctx, id); return err }
 		} else {
 			if self {
 				return &accessPlan{refuse: "Forward does not let you revoke your own organization admin role; ask another administrator"}, nil
@@ -272,7 +286,7 @@ func planUserAction(ctx context.Context, s *fwd.Session, me *forward.UserSession
 			p.describe, p.after = fmt.Sprintf("remove organization administrator from %s", u.Username), map[string]any{"org_admin": false}
 			p.undo = "set_org_admin " + u.Username + " admin=true (with confirm)"
 			p.limits = append(p.limits, "a user can still be an administrator through an access control group whose identity-provider group they belong to: revoking removes only the direct role")
-			p.apply = func() error { _, err := s.Client.Users.RevokeOrgAdmin(ctx, id); return err }
+			p.apply = func() error { _, err := s.API().Users.RevokeOrgAdmin(ctx, id); return err }
 		}
 		want := *in.Admin
 		p.verify = func() string {
@@ -303,7 +317,7 @@ func changed(a, b map[string]any) string {
 
 var networkRoles = map[string]bool{"LIMITED_READ_ONLY": true, "READ_ONLY": true, "OPERATOR": true, "WORKSPACE_OPERATOR": true, "ADMIN": true}
 
-func planNetworkRole(ctx context.Context, s *fwd.Session, me *forward.UserSession, in editAccessInput, callerAdmin bool) (*accessPlan, error) {
+func planNetworkRole(ctx context.Context, s session.Session, me *domain.UserSession, in editAccessInput, callerAdmin bool) (*accessPlan, error) {
 	role := strings.ToUpper(strings.TrimSpace(in.Role))
 	if in.NetworkID == "" || role == "" || (in.User == "") == (in.Group == "") {
 		return nil, fmt.Errorf("%w: set_network_role needs network_id, role (a network role or none) and exactly one of user or group", ErrInvalidInput)
@@ -347,10 +361,10 @@ func planNetworkRole(ctx context.Context, s *fwd.Session, me *forward.UserSessio
 			p.undo = fmt.Sprintf("set_network_role %s on network %s back to %s", u.Username, in.NetworkID, cur)
 		}
 		if role == "NONE" {
-			p.apply = func() error { _, err := s.Client.Users.ClearNetworkRoles(ctx, id, in.NetworkID); return err }
+			p.apply = func() error { _, err := s.API().Users.ClearNetworkRoles(ctx, id, in.NetworkID); return err }
 		} else {
 			p.apply = func() error {
-				_, err := s.Client.Users.SetNetworkRole(ctx, id, in.NetworkID, forward.NetworkRole(role))
+				_, err := s.API().Users.SetNetworkRole(ctx, id, in.NetworkID, domain.NetworkRole(role))
 				return err
 			}
 		}
@@ -406,7 +420,7 @@ func planNetworkRole(ctx context.Context, s *fwd.Session, me *forward.UserSessio
 			roles[in.NetworkID] = role
 		}
 		p.apply = func() error {
-			_, _, err := s.Client.AccessControl.UpdateGroup(ctx, gid, forward.AccessControlGroupRequest{Name: g.Name, ExternalGroupNames: g.ExternalGroupNames, NetworkRoles: roles, DeviceAccessLabelIDs: g.DeviceAccessLabelIDs})
+			_, _, err := s.API().AccessControl.UpdateGroup(ctx, gid, domain.AccessControlGroupRequest{Name: g.Name, ExternalGroupNames: g.ExternalGroupNames, NetworkRoles: roles, DeviceAccessLabelIDs: g.DeviceAccessLabelIDs})
 			return err
 		}
 	} else {
@@ -415,7 +429,7 @@ func planNetworkRole(ctx context.Context, s *fwd.Session, me *forward.UserSessio
 		}
 		p.limits = append(p.limits, "done as ASSIGN_ROLES on a workspace network: Forward refuses a non-workspace network and a role above your own")
 		p.apply = func() error {
-			_, _, err := s.Client.AccessControl.SetGroupNetworkRole(ctx, gid, in.NetworkID, forward.NetworkRole(role))
+			_, _, err := s.API().AccessControl.SetGroupNetworkRole(ctx, gid, in.NetworkID, domain.NetworkRole(role))
 			return err
 		}
 	}
@@ -440,8 +454,8 @@ func roleOrNone(s string) string {
 	return s
 }
 
-func findGroup(ctx context.Context, s *fwd.Session, q string) (*forward.AccessControlGroup, error) {
-	gs, _, err := s.Client.AccessControl.ListGroups(ctx)
+func findGroup(ctx context.Context, s session.Session, q string) (*domain.AccessControlGroup, error) {
+	gs, _, err := s.API().AccessControl.ListGroups(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -453,7 +467,7 @@ func findGroup(ctx context.Context, s *fwd.Session, q string) (*forward.AccessCo
 	return nil, nil
 }
 
-func planGroupAction(ctx context.Context, s *fwd.Session, in editAccessInput) (*accessPlan, error) {
+func planGroupAction(ctx context.Context, s session.Session, in editAccessInput) (*accessPlan, error) {
 	for k, v := range in.NetworkRoles {
 		if !networkRoles[strings.ToUpper(v)] {
 			return &accessPlan{refuse: fmt.Sprintf("network_roles[%s]=%q is not a network role", k, v)}, nil
@@ -470,13 +484,13 @@ func planGroupAction(ctx context.Context, s *fwd.Session, in editAccessInput) (*
 		} else if g != nil {
 			return &accessPlan{refuse: fmt.Sprintf("a group named %q already exists (names are unique, ignoring case)", name)}, nil
 		}
-		req := forward.AccessControlGroupRequest{Name: name, ExternalGroupNames: in.IdentityProviderGroups, NetworkRoles: in.NetworkRoles}
+		req := domain.AccessControlGroupRequest{Name: name, ExternalGroupNames: in.IdentityProviderGroups, NetworkRoles: in.NetworkRoles}
 		orgAdmin := in.Admin != nil && *in.Admin
 		if orgAdmin {
 			if len(in.NetworkRoles) > 0 {
 				return &accessPlan{refuse: "an organization administrator group carries no network roles"}, nil
 			}
-			req = forward.OrgAdminGroup(name, in.IdentityProviderGroups)
+			req = domain.OrgAdminGroup(name, in.IdentityProviderGroups)
 		} else if len(in.NetworkRoles) == 0 {
 			req.NetworkRoles = map[string]string{}
 		}
@@ -487,7 +501,7 @@ func planGroupAction(ctx context.Context, s *fwd.Session, in editAccessInput) (*
 			p.confirm = name
 			p.limits = append(p.limits, "organization administrator group: everyone in the identity-provider groups listed becomes an administrator")
 		}
-		p.apply = func() error { _, _, err := s.Client.AccessControl.CreateGroup(ctx, req); return err }
+		p.apply = func() error { _, _, err := s.API().AccessControl.CreateGroup(ctx, req); return err }
 		p.verify = func() string {
 			if g, err := findGroup(ctx, s, name); err != nil || g == nil {
 				return "no such group"
@@ -511,16 +525,17 @@ func planGroupAction(ctx context.Context, s *fwd.Session, in editAccessInput) (*
 	if in.Action == "delete_group" {
 		return &accessPlan{target: "group " + g.Name, describe: fmt.Sprintf("delete the group %s (everyone in it loses the access it gives)", g.Name), before: before, confirm: g.Name,
 			noUndo: "undo is create_group with the settings in before; users regain access at their next sign-in", limits: append(lim, "a user keeps any role assigned to them directly or through another group"),
-			apply: func() error { _, err := s.Client.AccessControl.DeleteGroup(ctx, gid); return err },
-			verify: func() string {
-				if n, err := findGroup(ctx, s, gid); err == nil && n != nil {
-					return "the group still exists"
+			apply: func() error { _, err := s.API().AccessControl.DeleteGroup(ctx, gid); return err },
+			stillThere: func() (string, error) {
+				g, err := findGroup(ctx, s, gid)
+				if err != nil || g == nil {
+					return "", err
 				}
-				return ""
+				return "the group still exists", nil
 			}}, nil
 	}
 	// update_group: replace the fields given, keep the rest
-	req := forward.AccessControlGroupRequest{Name: g.Name, ExternalGroupNames: g.ExternalGroupNames, NetworkRoles: g.NetworkRoles, DeviceAccessLabelIDs: g.DeviceAccessLabelIDs}
+	req := domain.AccessControlGroupRequest{Name: g.Name, ExternalGroupNames: g.ExternalGroupNames, NetworkRoles: g.NetworkRoles, DeviceAccessLabelIDs: g.DeviceAccessLabelIDs}
 	if in.IdentityProviderGroups != nil {
 		req.ExternalGroupNames = in.IdentityProviderGroups
 	}
@@ -536,7 +551,7 @@ func planGroupAction(ctx context.Context, s *fwd.Session, in editAccessInput) (*
 	}
 	return &accessPlan{target: "group " + g.Name, describe: fmt.Sprintf("update the group %s", g.Name), before: before, after: after, undo: "update_group " + g.Name + " with the values in before",
 		limits: append(lim, "network_roles replaces the whole map of the group: roles not listed are removed", "this changes access for every user in the group"),
-		apply:  func() error { _, _, err := s.Client.AccessControl.UpdateGroup(ctx, gid, req); return err },
+		apply:  func() error { _, _, err := s.API().AccessControl.UpdateGroup(ctx, gid, req); return err },
 		verify: func() string {
 			if n, err := findGroup(ctx, s, gid); err != nil || n == nil {
 				return "the group could not be read back"

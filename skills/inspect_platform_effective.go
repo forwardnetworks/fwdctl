@@ -3,10 +3,10 @@ package skills
 import (
 	"context"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // effectiveBoostDefault is Forward's default per-device concurrency boost (client-structs OrgCollectionSettings, read by a peer session: the getter falls back to 0). The SDK has no constant for it.
@@ -48,24 +48,24 @@ func settingRows(scope string, items []settingRow) []any {
 
 // effectiveSettingRows is inspect-platform area collection_settings, view effective: every collection setting with its value, Forward's default, whether it was set and whether it differs, for the organization and each
 // collector. Forward returns only what is stored; the defaults are the SDK's constants (client-structs), so an absent field reads as its default.
-func effectiveSettingRows(ctx context.Context, s *fwd.Session) ([]any, []string, int, error) {
-	org, _, err := s.Client.Collectors.GetOrganizationSettings(ctx)
+func effectiveSettingRows(ctx context.Context, s session.Session) ([]any, []string, int, error) {
+	org, _, err := s.API().Collectors.GetOrganizationSettings(ctx)
 	if err != nil {
 		return nil, nil, 0, err
 	}
 	rows := settingRows("organization", []settingRow{
-		rng("maxCommandAuthZPerSecond", org.MaxCommandAuthZPerSecond, forward.DefaultMaxCommandAuthZPerSecond, 1, 1000),
-		rng("maxDeviceAuthNPerSecond", org.MaxDeviceAuthNPerSecond, forward.DefaultMaxDeviceAuthNPerSecond, 1, 1000),
-		rng("maxScanConnectionsPerSecond", org.MaxScanConnectionsPerSecond, forward.DefaultMaxScanConnectionsPerSecond, 0, 0),
+		rng("maxCommandAuthZPerSecond", org.MaxCommandAuthZPerSecond, domain.DefaultMaxCommandAuthZPerSecond, 1, 1000),
+		rng("maxDeviceAuthNPerSecond", org.MaxDeviceAuthNPerSecond, domain.DefaultMaxDeviceAuthNPerSecond, 1, 1000),
+		rng("maxScanConnectionsPerSecond", org.MaxScanConnectionsPerSecond, domain.DefaultMaxScanConnectionsPerSecond, 0, 0),
 		rng("perDeviceConcurrencyBoost", org.PerDeviceConcurrencyBoost, effectiveBoostDefault, 0, 0),
-		rng("perDeviceSnmpConcurrency", org.PerDeviceSNMPConcurrency, forward.DefaultPerDeviceSNMPConcurrency, 1, 100),
-		rng("deviceCollectionTimeoutMinutes", org.DeviceCollectionTimeoutMins, forward.DefaultDeviceCollectionTimeoutMinutes, 1, 0),
-		rng("deviceDiscoveryTimeoutMinutes", org.DeviceDiscoveryTimeoutMins, forward.DefaultDeviceDiscoveryTimeoutMinutes, 0, 0),
-		rng("generalJobTimeoutMinutes", org.GeneralJobTimeoutMins, forward.DefaultGeneralJobTimeoutMinutes, 0, 0),
-		rng("snapshotCollectionTimeoutMinutes", org.SnapshotCollectionTimeoutMins, forward.DefaultSnapshotCollectionTimeoutMinutes, 0, 0),
-		rng("collectionRetries", org.CollectionRetries, forward.DefaultCollectionRetries, 0, 0),
-		rng("collectionRetryDelayMillis", org.CollectionRetryDelayMillis, forward.DefaultCollectionRetryDelayMillis, 0, 0),
-		rng("collectionMaxRetryDelayMillis", org.CollectionMaxRetryDelayMillis, forward.DefaultCollectionMaxRetryDelayMillis, 0, 0),
+		rng("perDeviceSnmpConcurrency", org.PerDeviceSNMPConcurrency, domain.DefaultPerDeviceSNMPConcurrency, 1, 100),
+		rng("deviceCollectionTimeoutMinutes", org.DeviceCollectionTimeoutMins, domain.DefaultDeviceCollectionTimeoutMinutes, 1, 0),
+		rng("deviceDiscoveryTimeoutMinutes", org.DeviceDiscoveryTimeoutMins, domain.DefaultDeviceDiscoveryTimeoutMinutes, 0, 0),
+		rng("generalJobTimeoutMinutes", org.GeneralJobTimeoutMins, domain.DefaultGeneralJobTimeoutMinutes, 0, 0),
+		rng("snapshotCollectionTimeoutMinutes", org.SnapshotCollectionTimeoutMins, domain.DefaultSnapshotCollectionTimeoutMinutes, 0, 0),
+		rng("collectionRetries", org.CollectionRetries, domain.DefaultCollectionRetries, 0, 0),
+		rng("collectionRetryDelayMillis", org.CollectionRetryDelayMillis, domain.DefaultCollectionRetryDelayMillis, 0, 0),
+		rng("collectionMaxRetryDelayMillis", org.CollectionMaxRetryDelayMillis, domain.DefaultCollectionMaxRetryDelayMillis, 0, 0),
 	})
 	// settings whose default this tool does not know are shown only when set, with no verdict
 	if org.CommandDelayMS != nil {
@@ -77,7 +77,7 @@ func effectiveSettingRows(ctx context.Context, s *fwd.Session) ([]any, []string,
 		}
 	}
 	var limits []string
-	cs, _, cerr := s.Client.Collectors.List(ctx)
+	cs, _, cerr := s.API().Collectors.List(ctx)
 	if limits = soft(limits, "the collector list", cerr); cerr == nil {
 		var om []result.Omission
 		cs, om = result.Cap(cs, maxEffectiveCollectors, "collectors", "the rest were not read")
@@ -85,14 +85,14 @@ func effectiveSettingRows(ctx context.Context, s *fwd.Session) ([]any, []string,
 			limits = append(limits, o.Text())
 		}
 		for _, c := range cs {
-			cset, _, gerr := s.Client.Collectors.GetSettings(ctx, string(c.ID))
+			cset, _, gerr := s.API().Collectors.GetSettings(ctx, string(c.ID))
 			if limits = soft(limits, "collector "+c.Name+"'s settings", gerr); gerr != nil {
 				continue
 			}
 			rows = append(rows, settingRows("collector "+c.Name, []settingRow{
-				rng("concurrency", cset.Concurrency, forward.DefaultCollectorConcurrency, 1, 1024),
-				rng("snmpCollectionConcurrency", cset.SNMPCollectionConcurrency, forward.DefaultCollectorSNMPConcurrency, 1, 1024),
-				rng("vcenterConcurrency", cset.VCenterConcurrency, forward.DefaultCollectorVCenterConcurrency, 1, 100),
+				rng("concurrency", cset.Concurrency, domain.DefaultCollectorConcurrency, 1, 1024),
+				rng("snmpCollectionConcurrency", cset.SNMPCollectionConcurrency, domain.DefaultCollectorSNMPConcurrency, 1, 1024),
+				rng("vcenterConcurrency", cset.VCenterConcurrency, domain.DefaultCollectorVCenterConcurrency, 1, 100),
 			})...)
 		}
 	}

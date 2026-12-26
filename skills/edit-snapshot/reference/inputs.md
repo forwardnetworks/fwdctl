@@ -5,7 +5,7 @@
 | `action` | Also takes | What it does | Undo |
 |---|---|---|---|
 | `note` | `note` (empty clears; at most 1000 bytes) | sets the snapshot's note, showing what it replaces | run it again with the earlier note |
-| `reprocess` | | recomputes the model (paths, checks, NQE answers) from what was collected; the fix for a FAILED, stale or UNPROCESSED snapshot; does not wait | none needed: same data, same result |
+| `reprocess` | | recomputes the model (paths, checks, NQE answers) from what was collected; the fix for a FAILED, stale or UNPROCESSED snapshot, and the step after turning on an org property that acts at processing time (do not collect for that); does not wait. It resets advanced reachability to UNPROCESSED and discards a running one; with ON_DEMAND advanced reachability it is not restarted (start it with `edit-advanced-reachability`). It brings in no new collected data, edge assets included | none needed: same data, same result |
 | `invalidate` | | empties the derived model until reprocessed | `reprocess` |
 | `favorite` | | marks it a favorite, which retention never thins | `unfavorite` |
 | `unfavorite` | | clears the favorite flag, so retention may thin it | `favorite` |

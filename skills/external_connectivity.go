@@ -7,10 +7,11 @@ import (
 	"sort"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/modelport"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const externalConnName = topologyName
@@ -27,7 +28,7 @@ type externalConnInput struct {
 
 // inspectExternalConnectivity shows how the network is modelled at its edge: the internet node, intranet nodes, L3 VPNs and the
 // manual topology links. A path that ends at the boundary is explained, or not, by what is here.
-func inspectExternalConnectivity(ctx context.Context, s *fwd.Session, raw json.RawMessage) (result.Result, error) {
+func inspectExternalConnectivity(ctx context.Context, s session.Session, raw json.RawMessage) (result.Result, error) {
 	var in externalConnInput
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return result.Result{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
@@ -82,8 +83,8 @@ func inspectExternalConnectivity(ctx context.Context, s *fwd.Session, raw json.R
 	}
 	for _, k := range []struct {
 		key  string
-		kind forward.SyntheticNodeKind
-	}{{"intranet_nodes", forward.SyntheticIntranet}, {"l3_vpns", forward.SyntheticL3VPN}, {"l2_vpns", forward.SyntheticL2VPN}, {"adjacent_networks", forward.SyntheticAdjacentNetwork}} {
+		kind domain.SyntheticNodeKind
+	}{{"intranet_nodes", domain.SyntheticIntranet}, {"l3_vpns", domain.SyntheticL3VPN}, {"l2_vpns", domain.SyntheticL2VPN}, {"adjacent_networks", domain.SyntheticAdjacentNetwork}} {
 		nodes, err := s.SyntheticNodes(ctx, in.NetworkID, k.kind)
 		if err != nil {
 			limits = append(limits, k.key+" could not be read: "+err.Error())
@@ -103,7 +104,7 @@ func inspectExternalConnectivity(ctx context.Context, s *fwd.Session, raw json.R
 	} else if sn == nil {
 		limits = append(limits, "the network has no processed snapshot, so its manual link overrides were not read")
 	} else {
-		cx = fwd.Context(in.NetworkID, sn)
+		cx = modelport.SnapshotContext(in.NetworkID, sn)
 		if d, more, om, err := overridePage(ctx, s, in.NetworkID, sn, "", maxDynamicRows, 0); err != nil {
 			limits = append(limits, "the link overrides could not be read: "+err.Error())
 		} else {
@@ -167,7 +168,7 @@ const (
 	maxQuerySourceB = 6000
 )
 
-func connRows(cs []forward.SyntheticNodeConn, limit int) []map[string]any {
+func connRows(cs []domain.SyntheticNodeConn, limit int) []map[string]any {
 	rows := make([]map[string]any, 0, min(len(cs), limit))
 	for i, c := range cs {
 		if i >= limit {
@@ -181,7 +182,7 @@ func connRows(cs []forward.SyntheticNodeConn, limit int) []map[string]any {
 // connRow is one connection with every field Forward returned: the uplink and the gateway (a different interface on an access or trunk port), the
 // VLAN, the VRF, how its subnets are found (listed, or discovered from the gateway's routes or BGP) and where the connection came from. An empty name,
 // site or subnet list on a query-generated connection is normal: the query leaves them to Forward.
-func connRow(c forward.SyntheticNodeConn) map[string]any {
+func connRow(c domain.SyntheticNodeConn) map[string]any {
 	row := map[string]any{"uplink": fmt.Sprintf("%s %s", c.UplinkPort.Device, c.UplinkPort.Port)}
 	if c.GatewayPort != nil {
 		row["gateway"] = fmt.Sprintf("%s %s", c.GatewayPort.Device, c.GatewayPort.Port)
@@ -211,7 +212,7 @@ func connRow(c forward.SyntheticNodeConn) map[string]any {
 
 // connSummary says what a long list of connections is made of, so no one has to page through hundreds to find out: how many per uplink port, per VRF
 // and per subnet discovery method, and how many distinct uplinks and VRFs there are.
-func connSummary(cs []forward.SyntheticNodeConn) map[string]any {
+func connSummary(cs []domain.SyntheticNodeConn) map[string]any {
 	byUplink, byVRF, byDiscovery := map[string]int{}, map[string]int{}, map[string]int{}
 	for _, c := range cs {
 		byUplink[c.UplinkPort.Device+" "+c.UplinkPort.Port]++
@@ -255,8 +256,8 @@ func topCounts(m map[string]int, max int) []map[string]any {
 }
 
 // sortConns orders connections by VRF, uplink device and port, VLAN so a page is stable.
-func sortConns(cs []forward.SyntheticNodeConn) []forward.SyntheticNodeConn {
-	out := append([]forward.SyntheticNodeConn{}, cs...)
+func sortConns(cs []domain.SyntheticNodeConn) []domain.SyntheticNodeConn {
+	out := append([]domain.SyntheticNodeConn{}, cs...)
 	sort.SliceStable(out, func(i, j int) bool {
 		a, b := out[i], out[j]
 		if a.VRF != b.VRF {
@@ -283,9 +284,9 @@ func sortConns(cs []forward.SyntheticNodeConn) []forward.SyntheticNodeConn {
 // nodeRow describes one synthetic node: the connections written on it, and, when it is driven by an NQE query, the query's id, a summary of what it
 // generated and the first connections (or, with page set, one page of them). A node whose connections come only from its query has none of its own,
 // so reading just its static connections would call it empty. libraryHas says whether the query is in the organization's committed library.
-func nodeRow(n forward.SyntheticNode) map[string]any { return nodeRowPaged(n, 0, 0, false) }
+func nodeRow(n domain.SyntheticNode) map[string]any { return nodeRowPaged(n, 0, 0, false) }
 
-func nodeRowPaged(n forward.SyntheticNode, offset, limit int, paged bool) map[string]any {
+func nodeRowPaged(n domain.SyntheticNode, offset, limit int, paged bool) map[string]any {
 	row := map[string]any{"name": n.Name, "connections": connRows(n.Connections, len(n.Connections)), "static_connection_count": len(n.Connections)}
 	if n.Name == "internet" || len(n.SubnetsToExclude) > 0 {
 		// public prefixes kept off the internet node (internet node only); a write replaces the whole list. Shown even when empty: absent would
@@ -339,14 +340,14 @@ func vlanText(v *int) string {
 // externalOneNode shows one synthetic node in full: its static connections, a summary of the connections its NQE query generated, a page of them, and
 // whether the query is in the organization's committed library (with its source when it is). The name is matched across the internet node ("internet"),
 // intranet nodes, L3 VPNs, L2 VPNs and adjacent networks.
-func externalOneNode(ctx context.Context, s *fwd.Session, in externalConnInput, cx result.Context) (result.Result, error) {
+func externalOneNode(ctx context.Context, s session.Session, in externalConnInput, cx result.Context) (result.Result, error) {
 	name := strings.TrimSpace(in.Device)
 	limit := in.Limit
 	if limit <= 0 {
 		limit = maxDynamicRows
 	}
 	limit = min(limit, maxDynamicPage)
-	var found *forward.SyntheticNode
+	var found *domain.SyntheticNode
 	kind := ""
 	if name == "internet" {
 		n, err := s.InternetNode(ctx, in.NetworkID)
@@ -357,8 +358,8 @@ func externalOneNode(ctx context.Context, s *fwd.Session, in externalConnInput, 
 	} else {
 		for _, k := range []struct {
 			name string
-			kind forward.SyntheticNodeKind
-		}{{"intranet", forward.SyntheticIntranet}, {"l3vpn", forward.SyntheticL3VPN}, {"l2vpn", forward.SyntheticL2VPN}, {"adjacent-network", forward.SyntheticAdjacentNetwork}} {
+			kind domain.SyntheticNodeKind
+		}{{"intranet", domain.SyntheticIntranet}, {"l3vpn", domain.SyntheticL3VPN}, {"l2vpn", domain.SyntheticL2VPN}, {"adjacent-network", domain.SyntheticAdjacentNetwork}} {
 			n, err := s.SyntheticNode(ctx, in.NetworkID, k.kind, name)
 			if err != nil {
 				continue // a kind the network lacks or this Forward does not serve
@@ -407,7 +408,7 @@ func externalOneNode(ctx context.Context, s *fwd.Session, in externalConnInput, 
 // nodeQueryCount is how many connections the node's query generated (0 when it has none or has not run).
 // inertInternetNodeLimit is the sentence that stops "0 devices exposed" being read as "safe": it is returned when the network has no internet node, or one with no connection and no
 // query rows, since Forward then computes no internet exposure at all. "" when the node is live or could not be read (a failed read is not evidence either way).
-func inertInternetNodeLimit(ctx context.Context, s *fwd.Session, networkID string) string {
+func inertInternetNodeLimit(ctx context.Context, s session.Session, networkID string) string {
 	if networkID == "" {
 		return ""
 	}
@@ -424,7 +425,7 @@ func inertInternetNodeLimit(ctx context.Context, s *fwd.Session, networkID strin
 	return ""
 }
 
-func nodeQueryCount(n *forward.SyntheticNode) int {
+func nodeQueryCount(n *domain.SyntheticNode) int {
 	if n == nil || n.QueryResult == nil {
 		return 0
 	}

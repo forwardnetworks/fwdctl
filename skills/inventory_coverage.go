@@ -6,10 +6,11 @@ import (
 	"sort"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/modelport"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // invCloudCoverageRows reads every cloud account of a snapshot with what was collected for it. An account that was not collected has an empty name and zero VPCs; its id is the
@@ -30,8 +31,8 @@ const maxUncollectedShown = 25
 
 // inventoryCloudCoverage is kind cloud_coverage: the snapshot's cloud accounts rolled up by cloud setup, and for each account that was not collected what the setup itself holds about it.
 // A reason is the setup's record (an Azure subscription's last connectivity test, an AWS member account's enabled flag and last error, a C2S portal account list), never a diagnosis.
-func inventoryCloudCoverage(ctx context.Context, s *fwd.Session, in inventoryInput, cx result.Context, limits []string) (result.Result, error) {
-	rows, nqeTotal, truncated, err := s.RunNQEAll(ctx, in.NetworkID, fwd.SnapshotID(cx), invCloudCoverageRows, 20000)
+func inventoryCloudCoverage(ctx context.Context, s session.Session, in inventoryInput, cx result.Context, limits []string) (result.Result, error) {
+	rows, nqeTotal, truncated, err := s.RunNQEAll(ctx, in.NetworkID, modelport.SnapshotID(cx), invCloudCoverageRows, 20000)
 	if err != nil {
 		return result.Result{}, err
 	}
@@ -42,8 +43,8 @@ func inventoryCloudCoverage(ctx context.Context, s *fwd.Session, in inventoryInp
 		return result.NewUnknown(inventoryName, "This snapshot has no cloud accounts, so there is no cloud coverage to report", cx,
 			append(limits, "no cloud account was in the snapshot's data model: the network may have no cloud setup, or none was collected"), result.Options{NextActions: []string{"inspect-collection"}})
 	}
-	setups := map[string]forward.CloudAccount{}
-	if list, _, lerr := s.Client.CloudAccounts.List(ctx, in.NetworkID); lerr != nil {
+	setups := map[string]domain.CloudAccount{}
+	if list, _, lerr := s.API().CloudAccounts.List(ctx, in.NetworkID); lerr != nil {
 		limits = append(limits, "the cloud setups could not be read, so no reason is given for an uncollected account: "+lerr.Error())
 	} else {
 		for _, a := range list {
@@ -128,7 +129,7 @@ func inventoryCloudCoverage(ctx context.Context, s *fwd.Session, in inventoryInp
 }
 
 // uncollectedReason says what a cloud setup holds about an account that was not collected, and the account's name when the setup knows it.
-func uncollectedReason(setups map[string]forward.CloudAccount, setup, id string) (reason, name string) {
+func uncollectedReason(setups map[string]domain.CloudAccount, setup, id string) (reason, name string) {
 	st, ok := setups[setup]
 	if !ok {
 		return "its cloud setup was not found among the network's cloud setups", ""

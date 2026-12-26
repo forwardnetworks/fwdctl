@@ -7,10 +7,12 @@ import (
 	"strings"
 	"sync"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/model"
+	"github.com/forwardnetworks/fwdctl/modelport"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // The device index of a snapshot: just enough to say which devices there are and what kind.
@@ -21,7 +23,7 @@ const maxCompareDevices = 200000
 
 type invDevice struct{ name, vendor, typ string }
 
-func readDeviceIndex(ctx context.Context, s *fwd.Session, networkID, snapshotID string) (map[string]invDevice, bool, error) {
+func readDeviceIndex(ctx context.Context, s session.Session, networkID, snapshotID string) (map[string]invDevice, bool, error) {
 	rows, _, trunc, err := s.RunNQEAll(ctx, networkID, snapshotID, invDeviceIndex, maxCompareDevices)
 	if err != nil {
 		return nil, false, err
@@ -72,7 +74,7 @@ func biggest(m map[string]int) (string, int) {
 
 // inventoryCompare is kind devices with compare_to_snapshot_id: which devices the snapshot has that the baseline lacks (added) and the other way (removed), with counts by vendor,
 // device type and name prefix, and the net change per vendor and type. It reads only each snapshot's device list, so it is fast; it says nothing about why a device appeared.
-func inventoryCompare(ctx context.Context, s *fwd.Session, in inventoryInput, cx result.Context, limits []string) (result.Result, error) {
+func inventoryCompare(ctx context.Context, s session.Session, in inventoryInput, cx result.Context, limits []string) (result.Result, error) {
 	base, err := s.Snapshot(ctx, in.NetworkID, in.CompareToSnapshotID)
 	if err != nil {
 		return result.Result{}, err
@@ -81,10 +83,10 @@ func inventoryCompare(ctx context.Context, s *fwd.Session, in inventoryInput, cx
 		return result.NewUnknown(inventoryName, fmt.Sprintf("The network holds no snapshot %s to compare with", in.CompareToSnapshotID), cx,
 			[]string{"compare_to_snapshot_id is matched exactly against this network's snapshots; nothing was read"}, result.Options{NextActions: []string{"inspect-snapshots"}})
 	}
-	if !fwd.IsReady(base) {
-		return notReadySnapshot(inventoryName, fwd.Context(in.NetworkID, base), base, "the snapshot to compare with")
+	if !session.IsReady(base) {
+		return notReadySnapshot(inventoryName, modelport.SnapshotContext(in.NetworkID, base), base, "the snapshot to compare with")
 	}
-	curID, baseID := fwd.SnapshotID(cx), string(base.ID)
+	curID, baseID := modelport.SnapshotID(cx), string(base.ID)
 	var cur, old map[string]invDevice
 	var curTrunc, oldTrunc bool
 	var errs [2]error
@@ -280,7 +282,7 @@ func inventoryCompare(ctx context.Context, s *fwd.Session, in inventoryInput, cx
 
 // notReadySnapshot is the answer for a snapshot that exists but cannot be read yet, in the terms of its state and with the step that fixes it, instead of a bare "no processed snapshot".
 // what names the snapshot's role in the question ("the snapshot to compare with"); empty means the one asked about.
-func notReadySnapshot(skill string, cx result.Context, sn *forward.Snapshot, what string) (result.Result, error) {
+func notReadySnapshot(skill string, cx result.Context, sn *domain.Snapshot, what string) (result.Result, error) {
 	subject := "The snapshot"
 	if what != "" {
 		subject = "The " + strings.TrimPrefix(what, "the ")
@@ -297,7 +299,7 @@ func notReadySnapshot(skill string, cx result.Context, sn *forward.Snapshot, wha
 			limits = append(limits, fmt.Sprintf("Forward's snapshot list records %d devices for it, but not what they are", sn.TotalDevices))
 		}
 		next = []string{"edit-snapshot", "investigate-collection-failure", "inspect-snapshots"}
-	case fwd.InProgress(state):
+	case model.InProgress(state):
 		msg = fmt.Sprintf("%s %s is still %s", subject, id, strings.ToLower(state))
 		limits = append(limits, "wait for it to finish (inspect-snapshots shows its progress), then ask again")
 	case state == "FAILED":

@@ -1,0 +1,60 @@
+package session
+
+import "github.com/forwardnetworks/forward-go-sdk/ports"
+
+// API is the SDK services the skills and the command line call, each typed with the SDK's own interface. A service the client does not have is held as it is, so a call on it answers as the SDK does.
+type API struct {
+	AccessControl           ports.AccessControl
+	AuditLogs               ports.AuditLogsAPI
+	Backups                 ports.Backups
+	Banners                 ports.Banners
+	CVEIndex                ports.CVEIndex
+	ClassicDevices          ports.ClassicDevices
+	CloudAccounts           ports.CloudAccounts
+	CloudManagedSetups      ports.CloudManagedSetups
+	CollectionSchedules     ports.CollectionSchedules
+	CollectorTasks          ports.CollectorTasks
+	Collectors              ports.Collectors
+	ConnectivityTests       ports.ConnectivityTests
+	ControllerManagedSetups ports.ControllerManagedSetups
+	Credentials             ports.Credentials
+	CustomCommandGroups     ports.CustomCommandGroups
+	Dashboards              ports.Dashboards
+	DataConnectors          ports.DataConnectorsAPI
+	DataFiles               ports.DataFiles
+	Decorators              ports.Decorators
+	DeviceDiscovery         ports.DeviceDiscovery
+	DeviceTags              ports.DeviceTags
+	Devices                 ports.Devices
+	Diffs                   ports.Diffs
+	EdgeAssets              ports.EdgeAssets
+	Endpoints               ports.Endpoints
+	Integrations            ports.Integrations
+	Jobs                    ports.Jobs
+	JumpServers             ports.JumpServers
+	Licensing               ports.Licensing
+	Locations               ports.Locations
+	NQE                     ports.NQE
+	NQERepository           ports.NQERepository
+	NetworkMaps             ports.NetworkMaps
+	Networks                ports.Networks
+	Organizations           ports.Organizations
+	Performance             ports.Performance
+	Predict                 ports.Predict
+	Properties              ports.Properties
+	Proxies                 ports.Proxies
+	Routing                 ports.Routing
+	SAML                    ports.SAML
+	SaseSetups              ports.SaseSetups
+	Scorecards              ports.Scorecards
+	Snapshots               ports.Snapshots
+	SoftwareCentral         ports.SoftwareCentral
+	ThreatExposure          ports.ThreatExposure
+	Topology                ports.Topology
+	Trace                   ports.Trace
+	TrustedCertificates     ports.TrustedCertificates
+	Users                   ports.Users
+	Version                 ports.Version
+	Vulnerabilities         ports.Vulnerabilities
+	Webhooks                ports.Webhooks
+}

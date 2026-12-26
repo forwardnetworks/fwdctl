@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"net/http"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
+	"github.com/forwardnetworks/forward-go-sdk/ports"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/model"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // maxTracePaths bounds how many distinct paths explain trace traces (one request each).
@@ -21,19 +23,19 @@ const traceLimit = "explain trace is PREVIEW and UNDOCUMENTED: it reads Forward'
 
 // explainTrace lists the distinct paths of the flow with Forward's trace and traces each (up to maxTracePaths), returning one evidence that holds
 // them and the limits to add. Nothing it reads changes the path-search answer: a trace that cannot be read is a limit, never a failed result.
-func explainTrace(ctx context.Context, s *fwd.Session, in reachabilityInput, snapshotID string, snapshot *string) (*result.Evidence, []string) {
+func explainTrace(ctx context.Context, s session.Session, in reachabilityInput, snapshotID string, snapshot *string) (*result.Evidence, []string) {
 	limits := []string{traceLimit}
-	q := forward.TraceQuery{SrcIP: in.SrcIP, From: in.From, DstIP: in.DstIP, SrcPort: in.SrcPort, DstPort: in.DstPort}
+	q := domain.TraceQuery{SrcIP: in.SrcIP, From: in.From, DstIP: in.DstIP, SrcPort: in.SrcPort, DstPort: in.DstPort}
 	if p := protocolText(in.Protocol); p != "" {
-		n, err := fwd.ParseProtocol(p)
+		n, err := model.ParseProtocol(p)
 		if err != nil {
 			return nil, append(limits, "explain trace: "+err.Error()+"; no trace was read")
 		}
 		q.IPProto = n
 	}
-	facets, _, err := s.Client.Trace.Facets(ctx, in.NetworkID, snapshotID, q, forward.TraceFacetsOptions{})
+	facets, _, err := s.API().Trace.Facets(ctx, in.NetworkID, snapshotID, q, domain.TraceFacetsOptions{})
 	if err != nil {
-		if errors.Is(err, forward.ErrEndpointNotServed) {
+		if errors.Is(err, domain.ErrEndpointNotServed) {
 			return nil, append(limits, "explain trace: this Forward does not serve the GUI trace routes; no trace was read")
 		}
 		return nil, append(limits, "explain trace: the trace could not be read ("+err.Error()+")")
@@ -52,15 +54,15 @@ func explainTrace(ctx context.Context, s *fwd.Session, in reachabilityInput, sna
 			}
 			sel, _ := g.Selection(pi)
 			row := map[string]any{"id": fmt.Sprintf("g%d.p%d", gi, pi), "group": gi, "index": pi, "trace_type": g.TraceType, "path": sel.Path}
-			tr, _, terr := s.Client.Trace.Trace(ctx, in.NetworkID, snapshotID, q, sel)
+			tr, _, terr := s.API().Trace.Trace(ctx, in.NetworkID, snapshotID, q, sel)
 			switch {
 			case terr == nil:
 				row["descriptor"] = nilIfEmpty(tr.PathDescriptor)
 				row["trace"] = json.RawMessage(tr.Raw)
 			case ctx.Err() != nil:
 				return nil, append(limits, "explain trace: stopped: "+ctx.Err().Error())
-			case forward.IsStatus(terr, http.StatusUnauthorized) || forward.IsStatus(terr, http.StatusForbidden) || forward.IsStatus(terr, http.StatusNotFound) ||
-				forward.IsStatus(terr, http.StatusTooManyRequests) || errors.Is(terr, forward.ErrEndpointNotServed):
+			case ports.IsStatus(terr, http.StatusUnauthorized) || ports.IsStatus(terr, http.StatusForbidden) || ports.IsStatus(terr, http.StatusNotFound) ||
+				ports.IsStatus(terr, http.StatusTooManyRequests) || errors.Is(terr, domain.ErrEndpointNotServed):
 				return nil, append(limits, "explain trace: the trace was refused ("+terr.Error()+"); no trace was read")
 			default:
 				row["error"] = terr.Error()

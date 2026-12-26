@@ -7,10 +7,12 @@ import (
 	"sort"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/model"
+	"github.com/forwardnetworks/fwdctl/modelport"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const inspectChecksName = complianceName
@@ -27,7 +29,7 @@ type inspectChecksInput struct {
 
 // inspectChecks lists the checks that exist on a snapshot and how they stand, one check in detail with Forward's diagnosis, or
 // the catalogue of predefined checks a new one can be made from. It creates and changes nothing.
-func inspectChecks(ctx context.Context, s *fwd.Session, raw json.RawMessage) (result.Result, error) {
+func inspectChecks(ctx context.Context, s session.Session, raw json.RawMessage) (result.Result, error) {
 	var in inspectChecksInput
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return result.Result{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
@@ -44,7 +46,7 @@ func inspectChecks(ctx context.Context, s *fwd.Session, raw json.RawMessage) (re
 		return result.NewUnknown(inspectChecksName, "The network has no processed snapshot to read checks from", cx,
 			[]string{"no processed snapshot: checks are evaluated per snapshot"}, result.Options{NextActions: []string{"inspect-snapshots"}})
 	}
-	cx = fwd.Context(in.NetworkID, sn)
+	cx = modelport.SnapshotContext(in.NetworkID, sn)
 	sid := string(sn.ID)
 	if in.CheckID != "" {
 		return checkDetail(ctx, s, in, sid, cx)
@@ -106,7 +108,7 @@ func inspectChecks(ctx context.Context, s *fwd.Session, raw json.RawMessage) (re
 
 // checkRank orders checks for reading: 0 failing, 1 no verdict (ERROR, TIMEOUT and the other unevaluated statuses), 2 the rest.
 // A disabled check is never ranked as failing or undetermined.
-func checkRank(c forward.Check) int {
+func checkRank(c domain.Check) int {
 	switch {
 	case c.Enabled != nil && !*c.Enabled:
 		return 2
@@ -129,12 +131,12 @@ func notEvaluatedBreakdown(byStatus map[string]int) string {
 }
 
 // needsReference reports whether a check reads like a diff against another snapshot, which cannot evaluate without one.
-func needsReference(d *forward.CheckDetail) bool {
+func needsReference(d *domain.CheckDetail) bool {
 	text := strings.ToLower(d.Name + " " + d.Description + " " + d.Note + " " + string(d.Definition))
 	return strings.Contains(text, "pre snapshot") || strings.Contains(text, "post snapshot") || strings.Contains(text, "diff")
 }
 
-func checkRow(c forward.Check) map[string]any {
+func checkRow(c domain.Check) map[string]any {
 	row := map[string]any{"id": string(c.ID), "name": c.Name, "status": c.Status, "priority": c.Priority}
 	if c.NumViolations != nil {
 		row["violations"] = *c.NumViolations
@@ -154,9 +156,9 @@ func checkRow(c forward.Check) map[string]any {
 // violationRowLimit is how many violating rows of a failing NQE check are returned.
 const violationRowLimit = 25
 
-func checkDetail(ctx context.Context, s *fwd.Session, in inspectChecksInput, sid string, cx result.Context) (result.Result, error) {
+func checkDetail(ctx context.Context, s session.Session, in inspectChecksInput, sid string, cx result.Context) (result.Result, error) {
 	d, err := s.CheckDetail(ctx, sid, in.CheckID)
-	if fwd.NotFound(err) {
+	if session.NotFound(err) {
 		return result.NewUnknown(inspectChecksName, fmt.Sprintf("Snapshot %s has no check %s", sid, in.CheckID), cx,
 			[]string{"no such check on this snapshot (ids are matched exactly); list the checks first"}, result.Options{})
 	}
@@ -180,12 +182,12 @@ func checkDetail(ctx context.Context, s *fwd.Session, in inspectChecksInput, sid
 		if json.Unmarshal(d.Definition, &def) == nil {
 			row["definition"] = json.RawMessage(d.Definition)
 			if d.Status == "FAIL" && strings.EqualFold(def.CheckType, "NQE") && def.QueryID != "" {
-				out, qerr := s.RunNQE(ctx, in.NetworkID, fwd.NQERun{QueryID: def.QueryID, SnapshotID: sid, Limit: violationRowLimit})
+				out, qerr := s.RunNQE(ctx, in.NetworkID, model.NQERun{QueryID: def.QueryID, SnapshotID: sid, Limit: violationRowLimit})
 				switch {
 				case qerr != nil:
 					limits = append(limits, "the check's query could not be run to list the violating rows: "+qerr.Error())
 				default:
-					row["violation_rows"] = fwd.Records(out.Items)
+					row["violation_rows"] = session.Records(out.Items)
 					row["violation_rows_total"] = out.Total
 					if out.Total > int64(len(out.Items)) {
 						limits = append(limits, fmt.Sprintf("%d rows match; the first %d are shown", out.Total, len(out.Items)))
@@ -244,7 +246,7 @@ func checkDetail(ctx context.Context, s *fwd.Session, in inspectChecksInput, sid
 		Evidence:    []result.Evidence{result.NewEvidence(result.EvPolicy, "getCheck", cx.SnapshotID, row, finding)}})
 }
 
-func checksCatalogue(ctx context.Context, s *fwd.Session, in inspectChecksInput, cx result.Context) (result.Result, error) {
+func checksCatalogue(ctx context.Context, s session.Session, in inspectChecksInput, cx result.Context) (result.Result, error) {
 	cat, err := s.PredefinedChecks(ctx)
 	if err != nil {
 		return result.Result{}, err

@@ -8,8 +8,9 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/modelport"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const inspectEdgeName = "inspect-edge"
@@ -23,16 +24,17 @@ type inspectEdgeInput struct {
 	Owned      bool   `json:"include_owned"`
 	Limit      int    `json:"limit"`
 	SnapshotID string `json:"snapshot_id"`
-	// View is "exits" (the default), "public_addresses" (find-public-addresses) or "trace_sources" (find-trace-source). The other
-	// inputs of those views (role, offset, target_ip, exclude, candidates) are read by their own runners.
+	// View is "exits" (the default), "public_addresses" (find-public-addresses), "trace_sources" (find-trace-source) or
+	// "internet_advertised". The other inputs of those views (role, offset, target_ip, exclude, candidates, advertised) are read by their own runners.
 	View string `json:"view"`
 }
 
 // Inputs by view. A view rejects an input only another view takes, by name, so a mixed call is an error and not silently ignored.
 var inspectEdgeViewInputs = map[string][]string{
-	"exits":            {"vrf", "device", "include_owned", "limit", "snapshot_id"},
-	"public_addresses": {"vrf", "device", "role", "limit", "offset", "snapshot_id"},
-	"trace_sources":    {"vrf", "target_ip", "exclude", "candidates", "snapshot_id"},
+	"exits":               {"vrf", "device", "include_owned", "limit", "snapshot_id"},
+	"public_addresses":    {"vrf", "device", "role", "limit", "offset", "snapshot_id"},
+	"trace_sources":       {"vrf", "target_ip", "exclude", "candidates", "snapshot_id"},
+	"internet_advertised": {"vrf", "device", "advertised", "limit", "offset", "snapshot_id"},
 }
 
 const (
@@ -61,20 +63,29 @@ type neighborRow struct {
 	Received                             *int64
 	Advertised                           *int64
 	PeerAddr                             netip.Addr
+	Description, PeerType                string
+	ASNumber                             int64 // the AS of the device's own BGP instance, 0 when the model does not say
+	Enabled                              bool  // false only when the model says so
 }
 
-func loadNeighbors(ctx context.Context, s *fwd.Session, networkID, snapshotID string) ([]neighborRow, bool, error) {
+// loadNeighbors reads every BGP neighbor: the rows, whether the read was cut, and how many rows have a peer address that could not be read.
+func loadNeighbors(ctx context.Context, s session.Session, networkID, snapshotID string) ([]neighborRow, bool, int, error) {
 	rows, _, trunc, err := s.RunNQEAll(ctx, networkID, snapshotID, bgpNeighborQuery, maxModelRows)
 	if err != nil {
-		return nil, false, err
+		return nil, false, 0, err
 	}
 	var out []neighborRow
+	unread := 0
 	for _, r := range rows {
 		a, err := netip.ParseAddr(str(r["peer"]))
 		if err != nil {
+			unread++
 			continue
 		}
-		n := neighborRow{Device: str(r["device"]), VRF: str(r["vrf"]), Peer: a.String(), PeerAddr: a, State: str(r["state"]), PeerDevice: str(r["peerDevice"])}
+		n := neighborRow{Device: str(r["device"]), VRF: str(r["vrf"]), Peer: a.String(), PeerAddr: a, State: str(r["state"]), PeerDevice: str(r["peerDevice"]), Description: str(r["description"]), PeerType: str(r["peerType"])}
+		n.ASNumber, _ = num(r["asNumber"])
+		enabled, said := r["enabled"].(bool)
+		n.Enabled = enabled || !said
 		n.PeerAS, _ = num(r["peerAS"])
 		n.LocalAS, _ = num(r["localAS"])
 		if v, ok := num(r["received"]); ok {
@@ -85,7 +96,7 @@ func loadNeighbors(ctx context.Context, s *fwd.Session, networkID, snapshotID st
 		}
 		out = append(out, n)
 	}
-	return out, trunc, nil
+	return out, trunc, unread, nil
 }
 
 // inspectEdge finds where the modelled network hands traffic off: for every IPv4 default route, the next hop, the interface it leaves by and the local address on that
@@ -93,7 +104,7 @@ func loadNeighbors(ctx context.Context, s *fwd.Session, networkID, snapshotID st
 // BGP neighbor record on another device names this device as its peer at an address in the same connected subnet as the next hop (so the next hop is that device's side of the
 // link); or a neighbor record has the next hop itself as its peer with a modelled peer device. A next hop nothing proves is an exit candidate; one that also has an eBGP session
 // to an unmodelled peer in its subnet is a likely internet edge. Grouped by VRF.
-func inspectEdge(ctx context.Context, s *fwd.Session, raw json.RawMessage) (result.Result, error) {
+func inspectEdge(ctx context.Context, s session.Session, raw json.RawMessage) (result.Result, error) {
 	var in inspectEdgeInput
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return result.Result{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
@@ -106,7 +117,7 @@ func inspectEdge(ctx context.Context, s *fwd.Session, raw json.RawMessage) (resu
 		view = "exits"
 	}
 	if _, ok := inspectEdgeViewInputs[view]; !ok {
-		return result.Result{}, fmt.Errorf("%w: view must be exits, public_addresses or trace_sources", ErrInvalidInput)
+		return result.Result{}, fmt.Errorf("%w: view must be exits, public_addresses, trace_sources or internet_advertised", ErrInvalidInput)
 	}
 	if err := rejectForeignInputs(raw, inspectEdgeName, "view", view, inspectEdgeViewInputs); err != nil {
 		return result.Result{}, err
@@ -116,6 +127,8 @@ func inspectEdge(ctx context.Context, s *fwd.Session, raw json.RawMessage) (resu
 		return findPublicAddresses(ctx, s, raw)
 	case "trace_sources":
 		return findTraceSource(ctx, s, raw)
+	case "internet_advertised":
+		return internetAdvertised(ctx, s, raw)
 	}
 	if in.Limit <= 0 {
 		in.Limit = defaultEdgeLimit
@@ -125,16 +138,16 @@ func inspectEdge(ctx context.Context, s *fwd.Session, raw json.RawMessage) (resu
 	if err != nil {
 		return result.Result{}, err
 	}
-	cx := fwd.Context(in.NetworkID, snap)
+	cx := modelport.SnapshotContext(in.NetworkID, snap)
 	// The synthetic nodes are read as configured NOW, but a snapshot used the node configuration valid when it was created, and Forward does not
 	// expose which version that was (no version or valid-from field on a node). Only the newest processed snapshot can be paired with the current nodes.
 	claimsCurrent := false
-	if fwd.IsReady(snap) {
+	if session.IsReady(snap) {
 		if latest, lerr := s.LatestProcessed(ctx, in.NetworkID); lerr == nil && latest != nil && snap != nil && latest.ID == snap.ID {
 			claimsCurrent = true
 		}
 	}
-	if !fwd.IsReady(snap) {
+	if !session.IsReady(snap) {
 		return result.NewUnknown(inspectEdgeName, "No processed snapshot is available to answer from", cx, []string{"no processed snapshot; nothing was measured"},
 			result.Options{NextActions: []string{"investigate-collection-failure"}})
 	}
@@ -318,7 +331,7 @@ func inspectEdge(ctx context.Context, s *fwd.Session, raw json.RawMessage) (resu
 	}
 	return result.Build(inspectEdgeName, result.OK, finding, result.Deterministic, cx, result.Options{Limits: limits, Omitted: omitted,
 		NextActions: []string{"plan-synthetic-device", "inspect-bgp-neighbors", "investigate-reachability"},
-		Evidence:    []result.Evidence{result.NewEvidence(result.EvNQE, "runNqeQuery", fwd.SnapshotIDPtr(snap), d, finding)}})
+		Evidence:    []result.Evidence{result.NewEvidence(result.EvNQE, "runNqeQuery", session.SnapshotIDPtr(snap), d, finding)}})
 }
 
 func keys(m map[string]bool) []string {

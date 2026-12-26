@@ -6,23 +6,24 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // threatExposureInput is inspect-vulnerabilities' threat_exposure_experimental option: Forward's threat exposure feature, read only. EXPERIMENTAL: the routes exist only in newer Forward builds, the organization property
 // THREAT_EXPOSURE enables the feature, and the shapes change between builds.
 type threatExposureInput struct {
 	// View: definitions, definition, status, critical_assets, direct, transitive or edge_assets.
-	View         string `json:"view"`
-	DefinitionID string `json:"definition_id"`
-	AssetID      int64  `json:"asset_id"` // the global host id a critical_assets row gives the asset
-	Offset       int    `json:"offset"`
-	Limit        int    `json:"limit"`
+	View         string  `json:"view"`
+	DefinitionID string  `json:"definition_id"`
+	AssetID      assetID `json:"asset_id"` // the global host id a critical_assets row gives the asset (critical_assets shows it as a string)
+	Offset       int     `json:"offset"`
+	Limit        int     `json:"limit"`
 }
 
 func parseThreatExposure(raw json.RawMessage, in vulnInput) (threatExposureInput, bool, error) {
@@ -66,13 +67,13 @@ var threatExposureLimits = []string{
 }
 
 // threatExposure answers threat_exposure_experimental: reads only.
-func threatExposure(ctx context.Context, s *fwd.Session, in vulnInput, t threatExposureInput, cx result.Context, snapID string) (result.Result, error) {
-	te := s.Client.ThreatExposure
+func threatExposure(ctx context.Context, s session.Session, in vulnInput, t threatExposureInput, cx result.Context, snapID string) (result.Result, error) {
+	te := s.API().ThreatExposure
 	limits := append([]string(nil), threatExposureLimits...)
 	var omitted []result.Omission
 	detail := map[string]any{"experimental": true, "view": t.View, "snapshot_id": snapID}
 	fail := func(err error) (result.Result, error) {
-		if errors.Is(err, forward.ErrEndpointNotServed) {
+		if errors.Is(err, domain.ErrEndpointNotServed) {
 			return result.NewUnknown(vulnerabilitiesName, "This Forward build does not serve the threat exposure routes (EXPERIMENTAL feature), so nothing is known from here", cx,
 				append(limits, "the routes exist only in newer Forward builds; the organization property THREAT_EXPOSURE also has to be on"), result.Options{})
 		}
@@ -113,7 +114,7 @@ func threatExposure(ctx context.Context, s *fwd.Session, in vulnInput, t threatE
 		if err != nil {
 			return fail(err)
 		}
-		out, _, err := te.ResolveDefinition(ctx, in.NetworkID, snapID, forward.NewThreatExposureDefinition{Name: d.Name, ExposurePoints: d.ExposurePoints, Locations: d.Locations, Criticalities: d.Criticalities, Subnets: d.Subnets, MaxDurationSeconds: d.MaxDurationSeconds})
+		out, _, err := te.ResolveDefinition(ctx, in.NetworkID, snapID, domain.NewThreatExposureDefinition{Name: d.Name, ExposurePoints: d.ExposurePoints, Locations: d.Locations, Criticalities: d.Criticalities, Subnets: d.Subnets, MaxDurationSeconds: d.MaxDurationSeconds})
 		if err != nil {
 			return fail(err)
 		}
@@ -128,7 +129,7 @@ func threatExposure(ctx context.Context, s *fwd.Session, in vulnInput, t threatE
 		detail["status"] = json.RawMessage(out)
 		finding = fmt.Sprintf("Analysis status of definition %s on snapshot %s (EXPERIMENTAL)", t.DefinitionID, snapID)
 	case "critical_assets":
-		out, _, err := te.CriticalAssetsSummary(ctx, in.NetworkID, t.DefinitionID, snapID, forward.ThreatExposurePaging{Offset: t.Offset, Limit: threatLimit(t.Limit)})
+		out, _, err := te.CriticalAssetsSummary(ctx, in.NetworkID, t.DefinitionID, snapID, domain.ThreatExposurePaging{Offset: t.Offset, Limit: threatLimit(t.Limit)})
 		if err != nil {
 			return fail(err)
 		}
@@ -136,21 +137,21 @@ func threatExposure(ctx context.Context, s *fwd.Session, in vulnInput, t threatE
 		finding = fmt.Sprintf("Critical assets exposed under definition %s on snapshot %s (EXPERIMENTAL)", t.DefinitionID, snapID)
 		limits = append(limits, "rows come in a fixed order (no sort); page with offset and limit")
 	case "direct":
-		out, _, err := te.DirectExposureDetails(ctx, in.NetworkID, t.DefinitionID, snapID, t.AssetID)
+		out, _, err := te.DirectExposureDetails(ctx, in.NetworkID, t.DefinitionID, snapID, int64(t.AssetID))
 		if err != nil {
 			return fail(err)
 		}
 		detail["direct_exposure"] = json.RawMessage(out)
 		finding = fmt.Sprintf("Direct exposure of asset %d under definition %s (EXPERIMENTAL)", t.AssetID, t.DefinitionID)
 	case "transitive":
-		out, _, err := te.TransitiveExposureDetails(ctx, in.NetworkID, t.DefinitionID, snapID, t.AssetID, forward.ThreatExposurePaging{Offset: t.Offset, Limit: threatLimit(t.Limit)})
+		out, _, err := te.TransitiveExposureDetails(ctx, in.NetworkID, t.DefinitionID, snapID, int64(t.AssetID), domain.ThreatExposurePaging{Offset: t.Offset, Limit: threatLimit(t.Limit)})
 		if err != nil {
 			return fail(err)
 		}
 		detail["transitive_exposure"] = json.RawMessage(out)
 		finding = fmt.Sprintf("Transitive exposure of asset %d under definition %s (EXPERIMENTAL)", t.AssetID, t.DefinitionID)
 	case "edge_assets":
-		assets, _, err := s.Client.EdgeAssets.List(ctx, in.NetworkID)
+		assets, _, err := s.API().EdgeAssets.List(ctx, in.NetworkID)
 		if err != nil {
 			return fail(err)
 		}
@@ -206,8 +207,12 @@ func threatExposure(ctx context.Context, s *fwd.Session, in vulnInput, t threatE
 			limits = append(limits, "no edge asset is marked include: only included assets are copied into a snapshot (and only while the organization property EDGE_ASSETS_IN_SOURCES is on at snapshot creation)")
 		}
 	}
-	return result.Build(vulnerabilitiesName, result.OK, finding, result.Deterministic, cx, result.Options{Limits: limits, Omitted: omitted,
+	r, err := result.Build(vulnerabilitiesName, result.OK, finding, result.Deterministic, cx, result.Options{Limits: limits, Omitted: omitted,
 		Evidence: []result.Evidence{result.NewEvidence(result.EvState, "threatExposureExperimental", &snapID, detail, "EXPERIMENTAL")}, NextActions: []string{"inspect-vulnerabilities"}})
+	if t.View == "definitions" || t.View == "edge_assets" {
+		return r, err // they accept definition_id but do not read that definition, so they name none
+	}
+	return named(r, err, "threat_exposure", "DEF", t.DefinitionID)
 }
 
 func threatLimit(n int) int {
@@ -218,11 +223,28 @@ func threatLimit(n int) int {
 }
 
 // a0IncludeAny says whether any edge asset is marked include (matched to hosts in later snapshots).
-func a0IncludeAny(assets []forward.EdgeAsset) bool {
+func a0IncludeAny(assets []domain.EdgeAsset) bool {
 	for _, a := range assets {
 		if a.Include {
 			return true
 		}
 	}
 	return false
+}
+
+// assetID is an asset's global host id, taken as a JSON number or as the numeric string critical_assets gives.
+type assetID int64
+
+func (a *assetID) UnmarshalJSON(b []byte) error {
+	v := strings.Trim(strings.TrimSpace(string(b)), `"`)
+	if v == "" || v == "null" {
+		*a = 0
+		return nil
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil {
+		return fmt.Errorf("asset_id %s is not a number: give the id a critical_assets row shows", string(b))
+	}
+	*a = assetID(n)
+	return nil
 }

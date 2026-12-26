@@ -3,16 +3,15 @@ package skills
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"regexp"
 	"sort"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const editWorkspaceName = "edit-workspace"
@@ -54,7 +53,7 @@ var (
 )
 
 // credentialCopyNote says what the organization property copy_credentials does to a workspace created now (it is read, never changed here).
-func credentialCopyNote(ctx context.Context, s *fwd.Session) string {
+func credentialCopyNote(ctx context.Context, s session.Session) string {
 	props, err := s.EffectiveOrgConfig(ctx)
 	if err != nil {
 		return "whether credentials are copied into the workspace could not be read (organization property copy_credentials: " + err.Error() + "); if it is DISABLED a person must create credentials in the workspace in the Forward UI"
@@ -71,9 +70,39 @@ func credentialCopyNote(ctx context.Context, s *fwd.Session) string {
 	}
 }
 
+// parentNotCopied reads what the parent holds that a new workspace does not get: edge assets (and their criticality) and threat
+// exposure definitions. A workspace starts with none of them (confirmed live 2026-12-11). A read that fails is reported as
+// unknown, never as none.
+func parentNotCopied(ctx context.Context, s session.Session, networkID string) (map[string]any, string) {
+	out := map[string]any{}
+	var parts []string
+	if assets, _, err := s.API().EdgeAssets.List(ctx, networkID); err != nil {
+		out["edge_assets"] = "unknown"
+		parts = append(parts, fmt.Sprintf("edge assets: unknown (%v)", err))
+	} else {
+		crit := 0
+		for _, a := range assets {
+			if a.Criticality != "" {
+				crit++
+			}
+		}
+		out["edge_assets"], out["edge_assets_with_criticality"] = len(assets), crit
+		parts = append(parts, fmt.Sprintf("%d edge asset(s), %d with criticality", len(assets), crit))
+	}
+	if defs, _, err := s.API().ThreatExposure.ListDefinitions(ctx, networkID); err != nil {
+		out["threat_exposure_definitions"] = "unknown"
+		parts = append(parts, fmt.Sprintf("threat exposure definitions: unknown (%v)", err))
+	} else {
+		out["threat_exposure_definitions"] = len(defs)
+		parts = append(parts, fmt.Sprintf("%d threat exposure definition(s)", len(defs)))
+	}
+	return out, "a new workspace starts with no edge assets, no criticality and no threat exposure definitions, so threat exposure does not run in it; the parent has " +
+		strings.Join(parts, "; ") + ", and these are not copied (for threat exposure on a subset see edit-snapshot reference transfer.md)"
+}
+
 // editWorkspace creates a temporary workspace network under a production network, adds endpoints to a workspace, or deletes a workspace. A workspace is a
 // separate network with its own sources, collections and snapshots; it changes nothing in its parent. It never touches a network that is not a workspace.
-func editWorkspace(ctx context.Context, s *fwd.Session, raw json.RawMessage) (result.Result, error) {
+func editWorkspace(ctx context.Context, s session.Session, raw json.RawMessage) (result.Result, error) {
 	var in editWorkspaceInput
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return result.Result{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
@@ -91,7 +120,7 @@ func editWorkspace(ctx context.Context, s *fwd.Session, raw json.RawMessage) (re
 	if err != nil {
 		return result.Result{}, err
 	}
-	byID := map[string]forward.Network{}
+	byID := map[string]domain.Network{}
 	names := map[string]bool{}
 	for _, nw := range nets {
 		byID[string(nw.ID)] = nw
@@ -152,7 +181,7 @@ func editWorkspace(ctx context.Context, s *fwd.Session, raw json.RawMessage) (re
 			return refuse("retention_days is 1 to 365 (omit for the default of 7)")
 		}
 		r32 := int32(ret)
-		req := forward.WorkspaceNetworkRequest{Name: c.Name, Note: c.Note, Devices: c.Devices, Omissions: c.Omissions, RetentionDays: &r32}
+		req := domain.WorkspaceNetworkRequest{Name: c.Name, Note: c.Note, Devices: c.Devices, Omissions: c.Omissions, RetentionDays: &r32}
 		credNote := credentialCopyNote(ctx, s)
 		limits := []string{
 			"a workspace is a separate network with its own sources, collections and snapshots; nothing in the parent changes",
@@ -161,11 +190,13 @@ func editWorkspace(ctx context.Context, s *fwd.Session, raw json.RawMessage) (re
 			fmt.Sprintf("it expires after %d day(s); deleting it earlier is delete_workspace", ret),
 			"Forward also makes an \"initial subset\" snapshot of the parent's latest snapshot for the copied devices when it can",
 		}
+		notCopied, ncLine := parentNotCopied(ctx, s, in.NetworkID)
+		limits = append(limits, ncLine)
 		ch := result.Change{Action: "create_workspace", Target: "networks under " + in.NetworkID, After: map[string]any{"name": c.Name, "devices": c.Devices, "retention_days": ret, "omissions": c.Omissions, "note": c.Note},
 			Reversible: true, Undo: "delete_workspace the new network id with confirm_name " + c.Name}
 		if !in.Apply {
 			return result.Build(editWorkspaceName, result.OK, fmt.Sprintf("Dry run: would create workspace %q under network %s holding %d device(s), expiring in %d day(s). Nothing was changed; run again with apply=true", c.Name, in.NetworkID, len(c.Devices), ret),
-				result.Deterministic, cx, result.Options{Mode: result.ModeDryRun, Changes: []result.Change{ch}, Limits: limits, Evidence: evd(map[string]any{"payload": req}), NextActions: []string{"inspect-collection", "edit-collection"}})
+				result.Deterministic, cx, result.Options{Mode: result.ModeDryRun, Changes: []result.Change{ch}, Limits: limits, Evidence: evd(map[string]any{"payload": req, "parent_not_copied": notCopied}), NextActions: []string{"inspect-collection", "edit-collection"}})
 		}
 		nw, cerr := s.CreateWorkspace(ctx, in.NetworkID, req)
 		if cerr != nil {
@@ -175,7 +206,7 @@ func editWorkspace(ctx context.Context, s *fwd.Session, raw json.RawMessage) (re
 		ch.After = map[string]any{"id": string(nw.ID), "name": nw.Name, "parent_id": string(nw.ParentID), "retention_days": nw.RetentionDays}
 		ch.Undo = fmt.Sprintf("delete_workspace network %s with confirm_name %s", nw.ID, nw.Name)
 		return result.Build(editWorkspaceName, result.OK, fmt.Sprintf("Created workspace %q as network %s under %s. Undo: delete_workspace %s with confirm_name %q", nw.Name, nw.ID, in.NetworkID, nw.ID, nw.Name),
-			result.Deterministic, cx, result.Options{Mode: result.ModeApplied, Changes: []result.Change{ch}, Limits: limits, Evidence: evd(map[string]any{"workspace_id": string(nw.ID), "name": nw.Name, "parent_id": string(nw.ParentID), "held": string(nw.ParentID) == in.NetworkID}),
+			result.Deterministic, cx, result.Options{Mode: result.ModeApplied, Changes: []result.Change{ch}, Limits: limits, Evidence: evd(map[string]any{"workspace_id": string(nw.ID), "name": nw.Name, "parent_id": string(nw.ParentID), "held": string(nw.ParentID) == in.NetworkID, "parent_not_copied": notCopied}),
 				NextActions: []string{"inspect-collection", "edit-collection"}})
 
 	case in.AddEndpoints != nil:
@@ -191,7 +222,7 @@ func editWorkspace(ctx context.Context, s *fwd.Session, raw json.RawMessage) (re
 		if serr != nil {
 			return result.Result{}, serr
 		}
-		srcBy := map[string]forward.Endpoint{}
+		srcBy := map[string]domain.Endpoint{}
 		for _, e := range src {
 			srcBy[e.Name] = e
 		}
@@ -203,7 +234,7 @@ func editWorkspace(ctx context.Context, s *fwd.Session, raw json.RawMessage) (re
 		for _, e := range cur {
 			exists[e.Name] = true
 		}
-		byType := map[string][]forward.Endpoint{}
+		byType := map[string][]domain.Endpoint{}
 		var changes []result.Change
 		var limits []string
 		for _, w := range a.Endpoints {
@@ -226,7 +257,7 @@ func editWorkspace(ctx context.Context, s *fwd.Session, raw json.RawMessage) (re
 			if e.JumpServerID != "" {
 				limits = append(limits, fmt.Sprintf("endpoint %s is reached through a jump server in the parent; it is not set here, so it will not collect if it needs one", w.Name))
 			}
-			ne := forward.Endpoint{Type: e.Type, Name: e.Name, Host: e.Host, Port: e.Port, CredentialID: cred, ProfileID: firstNonEmpty(w.ProfileID, e.ProfileID)}
+			ne := domain.Endpoint{Type: e.Type, Name: e.Name, Host: e.Host, Port: e.Port, CredentialID: cred, ProfileID: firstNonEmpty(w.ProfileID, e.ProfileID)}
 			if strings.EqualFold(e.Type, "CLI") { // protocol and the large-RTT flag exist on CLI endpoints only; the SDK refuses them elsewhere
 				ne.Protocol, ne.LargeRTT = e.Protocol, e.LargeRTT
 			}
@@ -277,11 +308,17 @@ func editWorkspace(ctx context.Context, s *fwd.Session, raw json.RawMessage) (re
 			return refuse(fmt.Sprintf("confirm_name must be the workspace's exact name; network %s is named %q", in.NetworkID, target.Name))
 		}
 		// only the login's own workspaces: the creator Forward records must be this login. A workspace made by someone else is left alone (an organization administrator does that in Forward).
-		me, merr := session(ctx, s)
+		me, merr := currentSession(ctx, s)
 		if merr != nil {
 			return result.Result{}, fmt.Errorf("reading this login to check it created the workspace: %w", merr)
 		}
-		if !strings.EqualFold(target.Creator, me.User.Username) && !strings.EqualFold(target.Creator, me.User.Email) {
+		if target.Creator == "" {
+			return refuse(fmt.Sprintf("workspace %s records no creator, so it cannot be shown to be this login's; this skill deletes only workspaces its own login created", in.NetworkID))
+		}
+		if me.User.Username == "" && me.User.Email == "" {
+			return refuse("the login has no username or email, so no workspace can be shown to be its own; nothing was deleted")
+		}
+		if !createdByLogin(target.Creator, me.User) {
 			return refuse(fmt.Sprintf("workspace %s was created by %q, not by this login; this skill deletes only workspaces its own login created", in.NetworkID, target.Creator))
 		}
 		ch := result.Change{Action: "delete_workspace", Target: "workspace " + in.NetworkID, Before: map[string]any{"name": target.Name, "parent_id": string(target.ParentID), "creator": target.Creator, "created_at": target.CreatedAt},
@@ -293,7 +330,7 @@ func editWorkspace(ctx context.Context, s *fwd.Session, raw json.RawMessage) (re
 				result.Deterministic, cx, result.Options{Mode: result.ModeDryRun, Changes: []result.Change{ch}, Limits: limits, Evidence: evd(map[string]any{"workspace": in.NetworkID, "name": target.Name})})
 		}
 		if derr := s.DeleteNetwork(ctx, in.NetworkID); derr != nil {
-			if errors.Is(derr, fwd.ErrDeletionRefused) {
+			if s.DeletionRefused(derr) {
 				return refuse("the host running this skill does not allow deleting networks (" + derr.Error() + ")")
 			}
 			return result.Result{}, fmt.Errorf("the delete failed, nothing is known to have changed: %w", derr)

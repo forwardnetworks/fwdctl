@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const startCollectionName = "edit-collection"
@@ -27,7 +27,7 @@ type startCollectionInput struct {
 // startCollection starts a collection for a network, or stops a running one. A collection opens management sessions to every
 // device, so it is a dry run by default, refuses when one is already running or the attached collector is down, and returns the
 // task id at once instead of waiting: the snapshot arrives later, and inspect-collection-status says where it stands.
-func startCollection(ctx context.Context, s *fwd.Session, raw json.RawMessage) (result.Result, error) {
+func startCollection(ctx context.Context, s session.Session, raw json.RawMessage) (result.Result, error) {
 	var in startCollectionInput
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return result.Result{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
@@ -45,7 +45,7 @@ func startCollection(ctx context.Context, s *fwd.Session, raw json.RawMessage) (
 	return result.Result{}, fmt.Errorf("%w: action must be start or stop", ErrInvalidInput)
 }
 
-func startNow(ctx context.Context, s *fwd.Session, in startCollectionInput, cx result.Context) (result.Result, error) {
+func startNow(ctx context.Context, s session.Session, in startCollectionInput, cx result.Context) (result.Result, error) {
 	var limits []string
 	state := map[string]any{}
 	p, perr := s.CollectionProgress(ctx, in.NetworkID)
@@ -131,7 +131,7 @@ func refuseStart(in startCollectionInput, cx result.Context, why string, state m
 		NextActions: []string{"inspect-collection"}})
 }
 
-func stopNow(ctx context.Context, s *fwd.Session, in startCollectionInput, cx result.Context) (result.Result, error) {
+func stopNow(ctx context.Context, s session.Session, in startCollectionInput, cx result.Context) (result.Result, error) {
 	if in.TaskID == "" {
 		return result.Result{}, fmt.Errorf("%w: stop needs task_id", ErrInvalidInput)
 	}
@@ -180,15 +180,15 @@ func stopNow(ctx context.Context, s *fwd.Session, in startCollectionInput, cx re
 
 func taskActive(status string) bool {
 	switch strings.ToUpper(status) {
-	case forward.CollectorTaskQueued, forward.CollectorTaskRunning:
+	case domain.CollectorTaskQueued, domain.CollectorTaskRunning:
 		return true
 	}
 	return false
 }
 
 // controllerSetupCount counts the controller-managed setups that name a controller or a managed device (an empty shell collects nothing).
-func controllerSetupCount(ctx context.Context, s *fwd.Session, networkID string) (int, error) {
-	setups, _, err := s.Client.ControllerManagedSetups.List(ctx, networkID)
+func controllerSetupCount(ctx context.Context, s session.Session, networkID string) (int, error) {
+	setups, _, err := s.API().ControllerManagedSetups.List(ctx, networkID)
 	if err != nil {
 		return 0, err
 	}
@@ -202,7 +202,7 @@ func controllerSetupCount(ctx context.Context, s *fwd.Session, networkID string)
 }
 
 // cloudAccountCount counts the cloud accounts configured on the network.
-func cloudAccountCount(ctx context.Context, s *fwd.Session, networkID string) (int, error) {
-	list, _, err := s.Client.CloudAccounts.List(ctx, networkID)
+func cloudAccountCount(ctx context.Context, s session.Session, networkID string) (int, error) {
+	list, _, err := s.API().CloudAccounts.List(ctx, networkID)
 	return len(list), err
 }

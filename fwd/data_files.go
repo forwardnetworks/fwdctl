@@ -4,24 +4,24 @@ import (
 	"context"
 	"io"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/ports"
 )
 
 // DataFiles lists the organization's data files (uploaded datasets a network's queries can join, as network.extensions.<nqeName>).
-func (s *Session) DataFiles(ctx context.Context) ([]forward.DataFile, error) {
+func (s *Session) DataFiles(ctx context.Context) ([]ports.DataFile, error) {
 	fs, _, err := s.Client.DataFiles.List(ctx)
 	return fs, err
 }
 
 // DataFileSchema reads what Forward infers from a STORED data file: its format, NQE type, and warnings or errors. A read: Forward needs no
 // credential for this and stores nothing.
-func (s *Session) DataFileSchema(ctx context.Context, name string) (*forward.DataFileInference, error) {
+func (s *Session) DataFileSchema(ctx context.Context, name string) (*ports.DataFileInference, error) {
 	inf, _, err := s.Client.DataFiles.Schema(ctx, name)
 	return inf, err
 }
 
 // AddDataFile uploads a new data file, attached to no network yet.
-func (s *Session) AddDataFile(ctx context.Context, req forward.DataFileCreateRequest, content []byte) (*forward.DataFile, error) {
+func (s *Session) AddDataFile(ctx context.Context, req ports.DataFileCreateRequest, content []byte) (*ports.DataFile, error) {
 	f, _, err := s.Client.DataFiles.Add(ctx, req, content)
 	return f, err
 }
@@ -51,7 +51,7 @@ func (s *Session) DeleteDataFile(ctx context.Context, name string) error {
 }
 
 // ReplaceDataFile replaces an existing data file's content (the file keeps its name, type and attachments).
-func (s *Session) ReplaceDataFile(ctx context.Context, name string, content []byte, headers []string) (*forward.DataFile, error) {
+func (s *Session) ReplaceDataFile(ctx context.Context, name string, content []byte, headers []string) (*ports.DataFile, error) {
 	f, _, err := s.Client.DataFiles.ReplaceContent(ctx, name, content, headers)
 	return f, err
 }

@@ -5,23 +5,24 @@ import (
 	"fmt"
 	"sort"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/model"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const maxAddressableNames = 500
 
 // vulnDevices is view devices: one row per device with the CVEs that may affect it, from Forward's device-level route (one call), so the set of
 // internet-addressable devices needs no per-CVE calls. A device with no CVE matching the filters is not in Forward's answer at all.
-func vulnDevices(ctx context.Context, s *fwd.Session, in vulnInput, cx result.Context, sid *string, snapID string, limits []string) (result.Result, error) {
-	opts := forward.DeviceVulnerabilityListOptions{SnapshotID: snapID}
+func vulnDevices(ctx context.Context, s session.Session, in vulnInput, cx result.Context, sid *string, snapID string, limits []string) (result.Result, error) {
+	opts := domain.DeviceVulnerabilityListOptions{SnapshotID: snapID}
 	if in.KnownExploitedOnly {
 		yes := true
 		opts.Exploit = &yes
 	}
-	all, _, err := s.Client.Vulnerabilities.ListDevices(ctx, in.NetworkID, opts)
+	all, _, err := s.API().Vulnerabilities.ListDevices(ctx, in.NetworkID, opts)
 	if err != nil {
 		return result.Result{}, err
 	}
@@ -40,11 +41,11 @@ func vulnDevices(ctx context.Context, s *fwd.Session, in vulnInput, cx result.Co
 		// the severity filter is "at least", which Forward's exact-match parameter cannot say, so it is applied here to the per-severity counts
 		cves, worst := 0, ""
 		for sev, n := range d.SeverityToCVECount {
-			if fwd.SeverityRank(string(sev)) < fwd.SeverityRank(in.MinSeverity) || n == 0 {
+			if model.SeverityRank(string(sev)) < model.SeverityRank(in.MinSeverity) || n == 0 {
 				continue
 			}
 			cves += n
-			if fwd.SeverityRank(string(sev)) > fwd.SeverityRank(worst) {
+			if model.SeverityRank(string(sev)) > model.SeverityRank(worst) {
 				worst = string(sev)
 			}
 		}
@@ -66,9 +67,9 @@ func vulnDevices(ctx context.Context, s *fwd.Session, in vulnInput, cx result.Co
 		r := row{name: d.Name, model: d.Model, osv: d.OSVersion, worst: worst, addressable: d.InternetAddressable, cves: cves}
 		for res, n := range d.ResultToCVECount {
 			switch {
-			case fwd.Exposed(string(res)):
+			case model.Exposed(string(res)):
 				r.exposed += n
-			case fwd.Potential(string(res)):
+			case model.Potential(string(res)):
 				r.unsettled += n
 			}
 		}
@@ -83,7 +84,7 @@ func vulnDevices(ctx context.Context, s *fwd.Session, in vulnInput, cx result.Co
 		if ai, aj := a.addressable != nil && *a.addressable, b.addressable != nil && *b.addressable; ai != aj {
 			return ai
 		}
-		if ra, rb := fwd.SeverityRank(a.worst), fwd.SeverityRank(b.worst); ra != rb {
+		if ra, rb := model.SeverityRank(a.worst), model.SeverityRank(b.worst); ra != rb {
 			return ra > rb
 		}
 		if a.exposed != b.exposed {

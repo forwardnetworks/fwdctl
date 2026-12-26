@@ -13,7 +13,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/modelport"
 	"github.com/forwardnetworks/fwdctl/nqelint"
 )
 
@@ -112,7 +112,7 @@ func (a *app) nqeCompare() *cobra.Command {
 					if sd == "b" {
 						s = sb
 					}
-					req := fwd.NQERun{QueryID: s.id, CommitID: s.commit, Parameters: p, SnapshotID: snapshot}
+					req := modelport.NQERun{QueryID: s.id, CommitID: s.commit, Parameters: p, SnapshotID: snapshot}
 					if s.id == "" {
 						req.Query = s.src
 						if cold {

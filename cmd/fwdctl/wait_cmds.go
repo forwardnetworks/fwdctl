@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/ports"
 	"github.com/spf13/cobra"
 )
 
@@ -63,7 +63,7 @@ func (a *app) waitSnapshotCmd() *cobra.Command {
 			ctx, cancel := context.WithTimeout(cmd.Context(), timeout+time.Minute)
 			defer cancel()
 			listed := false // the last poll found the snapshot in the network's snapshot list (what NQE and the other reads use), not only in its change set's prediction record
-			get := func(ctx context.Context) (*forward.Snapshot, error) {
+			get := func(ctx context.Context) (*ports.Snapshot, error) {
 				sn, err := sess.Snapshot(ctx, network, snapshot)
 				listed = sn != nil
 				if err != nil || sn != nil {
@@ -77,7 +77,7 @@ func (a *app) waitSnapshotCmd() *cobra.Command {
 				return ps, err
 			}
 			progress := func(ctx context.Context) string { return sess.Processing(ctx, snapshot).Line() }
-			return a.exit(waitForSnapshotOpts(ctx, get, progress, snapshot, want, wantAdv, timeout, interval, time.Sleep, time.Now, a.out, a.err, waitOpts{follow: follow, every: every, unreadable: func(*forward.Snapshot) string {
+			return a.exit(waitForSnapshotOpts(ctx, get, progress, snapshot, want, wantAdv, timeout, interval, time.Sleep, time.Now, a.out, a.err, waitOpts{follow: follow, every: every, unreadable: func(*ports.Snapshot) string {
 				if listed {
 					return ""
 				}
@@ -98,7 +98,7 @@ func (a *app) waitSnapshotCmd() *cobra.Command {
 
 // waitForSnapshot polls get until the snapshot is in the wanted states (0), in a state that will not change by itself (1), or the timeout passes (2). Several polls in a row that
 // error end it with 3, so a Forward outage is not waited out silently; one failed poll is not.
-func waitForSnapshot(ctx context.Context, get func(context.Context) (*forward.Snapshot, error), progress func(context.Context) string, id, want, wantAdv string, timeout, interval time.Duration,
+func waitForSnapshot(ctx context.Context, get func(context.Context) (*ports.Snapshot, error), progress func(context.Context) string, id, want, wantAdv string, timeout, interval time.Duration,
 	sleep func(time.Duration), now func() time.Time, stdout, stderr io.Writer) int {
 	return waitForSnapshotOpts(ctx, get, progress, id, want, wantAdv, timeout, interval, sleep, now, stdout, stderr, waitOpts{})
 }
@@ -109,13 +109,13 @@ type waitOpts struct {
 	every  time.Duration
 	// unreadable, when set, is asked once the wanted state is reached: a non-empty reason means the snapshot cannot be read yet, so the wait keeps polling
 	// (a few polls, or until --timeout) and then ends unknown instead of ok
-	unreadable func(*forward.Snapshot) string
+	unreadable func(*ports.Snapshot) string
 }
 
 // unreadablePolls is how many polls a reached-but-unreadable snapshot gets to become readable before the wait ends unknown.
 const unreadablePolls = 3
 
-func waitForSnapshotOpts(ctx context.Context, get func(context.Context) (*forward.Snapshot, error), progress func(context.Context) string, id, want, wantAdv string, timeout, interval time.Duration,
+func waitForSnapshotOpts(ctx context.Context, get func(context.Context) (*ports.Snapshot, error), progress func(context.Context) string, id, want, wantAdv string, timeout, interval time.Duration,
 	sleep func(time.Duration), now func() time.Time, stdout, stderr io.Writer, opts waitOpts) int {
 	lastKey, lastPrint := "", time.Time{}
 	lastProgress := "" // the last progress text seen while the work ran, printed when it ends badly
@@ -236,8 +236,8 @@ func (a *app) waitCollectorCmd() *cobra.Command {
 			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), timeout+time.Minute)
 			defer cancel()
-			get := func(ctx context.Context) (*forward.Collector, error) {
-				list, _, err := sess.Client.Collectors.List(ctx)
+			get := func(ctx context.Context) (*ports.Collector, error) {
+				list, _, err := sess.API().Collectors.List(ctx)
 				for i := range list {
 					if string(list[i].ID) == args[0] || list[i].Name == args[0] || list[i].Username == args[0] {
 						return &list[i], err
@@ -254,11 +254,11 @@ func (a *app) waitCollectorCmd() *cobra.Command {
 }
 
 // waitForCollector polls get until the collector is CONNECTED (0), is gone (1) or the timeout passes (2); several polls in a row that error end it with 3.
-func waitForCollector(ctx context.Context, get func(context.Context) (*forward.Collector, error), name string, timeout, interval time.Duration,
+func waitForCollector(ctx context.Context, get func(context.Context) (*ports.Collector, error), name string, timeout, interval time.Duration,
 	sleep func(time.Duration), now func() time.Time, stdout, stderr io.Writer) int {
 	start := now()
 	errs, polls := 0, 0
-	emit := func(status string, c *forward.Collector, code int) int {
+	emit := func(status string, c *ports.Collector, code int) int {
 		out := map[string]any{"status": status, "collector": name, "waited_seconds": int(now().Sub(start).Seconds())}
 		if c != nil {
 			out["connection"], out["version"], out["update_status"] = c.ConnectionStatus, c.Version, c.UpdateStatus
@@ -267,7 +267,7 @@ func waitForCollector(ctx context.Context, get func(context.Context) (*forward.C
 		fmt.Fprintln(stdout, string(b))
 		return code
 	}
-	var last *forward.Collector
+	var last *ports.Collector
 	for {
 		c, err := get(ctx)
 		elapsed := now().Sub(start)

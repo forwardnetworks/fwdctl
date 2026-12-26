@@ -4,11 +4,11 @@ import (
 	"context"
 	"sort"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/ports"
 )
 
 // DeviceTags lists the network's tag definitions with the devices that carry each.
-func (s *Session) DeviceTags(ctx context.Context, networkID string) ([]forward.DeviceTag, error) {
+func (s *Session) DeviceTags(ctx context.Context, networkID string) ([]ports.DeviceTag, error) {
 	tags, _, err := s.Client.DeviceTags.List(ctx, networkID, "devices")
 	if err == nil {
 		s.Annotate(intp(len(tags)), false)
@@ -32,13 +32,13 @@ func (s *Session) RemoveDeviceTags(ctx context.Context, networkID string, device
 }
 
 // EditLinkOverrides applies additions and removals of manual and suppressed links to one snapshot's topology.
-func (s *Session) EditLinkOverrides(ctx context.Context, snapshotID string, e forward.TopologyOverridesEdit) error {
+func (s *Session) EditLinkOverrides(ctx context.Context, snapshotID string, e ports.TopologyOverridesEdit) error {
 	_, err := s.Client.Topology.EditOverrides(ctx, snapshotID, e)
 	return err
 }
 
 // DeviceTagsAt lists the tag definitions with the devices that carry each as of one snapshot (an empty snapshot id reads the staging instant, as DeviceTags does).
-func (s *Session) DeviceTagsAt(ctx context.Context, networkID, snapshotID string) ([]forward.DeviceTag, error) {
+func (s *Session) DeviceTagsAt(ctx context.Context, networkID, snapshotID string) ([]ports.DeviceTag, error) {
 	if snapshotID == "" {
 		return s.DeviceTags(ctx, networkID)
 	}

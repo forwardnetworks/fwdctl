@@ -7,15 +7,17 @@
         "networks",
         "workspaces",
         "primary",
-        "latest"
+        "latest",
+        "mine"
       ],
       "default": "networks",
-      "description": "workspaces: only the change workspaces (networks with a parent), each with its creator, created time, retention and snapshot counts by trigger for the page asked for; latest: every network with its newest PROCESSED snapshot id, time and device count for the page asked for",
+      "description": "workspaces: only the change workspaces (networks with a parent), each with its creator, created time, retention and snapshot counts by trigger for the page asked for; latest: every network with its newest PROCESSED snapshot id, time and device count for the page asked for; mine: only the networks this login created, newest first, each with its kind, expiry (a date, never or unknown) and the dry-run delete call to run",
       "x-values": {
         "networks": "every network the login can see (default)",
         "workspaces": "only the change workspaces, with creator, retention and snapshot counts by trigger for the page asked for",
         "primary": "the networks that are not change workspaces (no parent)",
-        "latest": "every network, each with its newest PROCESSED collected snapshot id, time and device count (read for the page asked for)"
+        "latest": "every network, each with its newest PROCESSED collected snapshot id, time and device count (read for the page asked for)",
+        "mine": "the networks this login created: kind, expiry date (or never/unknown) and the dry-run delete call for each"
       }
     },
     "name": {

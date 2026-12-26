@@ -147,3 +147,58 @@ func TestEditWorkspaceRefusesAWorkspaceSomeoneElseCreated(t *testing.T) {
 		t.Fatalf("%s %s calls=%d", r.Status, r.Finding, calls)
 	}
 }
+
+// A new workspace starts with no edge assets, no criticality and no threat exposure definitions, even when its parent has them
+// (confirmed live 2026-12-11). The create result must say what the parent has that will not come across, and a read it could
+// not make is reported as unknown, never as none.
+func TestEditWorkspaceCreateSaysWhatTheParentHasThatDoesNotComeAcross(t *testing.T) {
+	for _, apply := range []bool{false, true} {
+		created := false
+		routes := wsRoutes(&created)
+		routes["GET /api/networks/10/edge-assets"] = fwdtest.Const(200, map[string]any{"edgeAssets": []any{
+			map[string]any{"name": "vpn-gw", "include": true, "criticality": "CRITICAL_INFRA"},
+			map[string]any{"name": "web-vip", "include": true, "criticality": "CROWN_JEWEL"},
+			map[string]any{"name": "spare", "include": true}}})
+		routes["GET /api/networks/10/threat-exposure-definitions"] = fwdtest.Const(200, map[string]any{"definitions": []any{
+			map[string]any{"definition": map[string]any{"id": "d1", "name": "internet to crown jewels"}}}})
+		in := wsPlan + `}`
+		if apply {
+			in = wsPlan + `,"apply":true}`
+		}
+		r, _ := mustRun(t, "edit-workspace", routes, in)
+		if r.Status != result.OK {
+			t.Fatalf("apply=%v: %s %s", apply, r.Status, r.Finding)
+		}
+		lim := strings.Join(r.Limits, " ")
+		for _, want := range []string{"3 edge asset(s)", "2 with criticality", "1 threat exposure definition(s)", "not copied"} {
+			if !strings.Contains(lim, want) {
+				t.Errorf("apply=%v: limits lack %q: %v", apply, want, r.Limits)
+			}
+		}
+		nc, _ := r.Evidence[0].Detail["parent_not_copied"].(map[string]any)
+		if nc == nil || nc["edge_assets"] != 3 || nc["edge_assets_with_criticality"] != 2 || nc["threat_exposure_definitions"] != 1 {
+			t.Errorf("apply=%v: evidence parent_not_copied %v", apply, r.Evidence[0].Detail["parent_not_copied"])
+		}
+	}
+}
+
+func TestEditWorkspaceCreateSaysUnknownWhenItCannotReadTheParentsAssets(t *testing.T) {
+	created := false
+	routes := wsRoutes(&created)
+	routes["GET /api/networks/10/edge-assets"] = fwdtest.Const(500, map[string]any{"message": "boom"})
+	routes["GET /api/networks/10/threat-exposure-definitions"] = fwdtest.Const(404, map[string]any{"message": "No endpoint"})
+	r, _ := mustRun(t, "edit-workspace", routes, wsPlan+`}`)
+	if r.Status != result.OK || r.Mode != result.ModeDryRun {
+		t.Fatalf("%s %s", r.Status, r.Finding)
+	}
+	lim := strings.Join(r.Limits, " ")
+	if strings.Contains(lim, "0 edge asset(s)") || strings.Contains(lim, "0 threat exposure") {
+		t.Errorf("a failed read was reported as none: %v", r.Limits)
+	}
+	if !strings.Contains(lim, "edge assets: unknown") || !strings.Contains(lim, "threat exposure definitions: unknown") {
+		t.Errorf("limits do not say unknown: %v", r.Limits)
+	}
+	if !strings.Contains(lim, "starts with no edge assets, no criticality and no threat exposure definitions") {
+		t.Errorf("limits lack the fixed statement: %v", r.Limits)
+	}
+}

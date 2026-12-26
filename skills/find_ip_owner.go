@@ -6,8 +6,9 @@ import (
 	"net/netip"
 	"strings"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/modelport"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // The ip_owner kind of inspect-inventory (the retired find-ip-owner skill).
@@ -24,7 +25,7 @@ const maxOwnerIPs = 100
 // findIPOwner (inspect-inventory kind ip_owner) says which modelled device interface owns each IPv4 address: the device, interface, VRF and prefix length when an interface carries the address, the
 // connected subnet it falls inside (and whose interfaces those are) when none does, and "no modelled owner" otherwise. A modelled owner is Forward's collected model;
 // an address with no owner may be outside the network, or on a device that is not collected.
-func findIPOwner(ctx context.Context, s *fwd.Session, in findIPOwnerInput) (result.Result, error) {
+func findIPOwner(ctx context.Context, s session.Session, in findIPOwnerInput) (result.Result, error) {
 	if in.NetworkID == "" || len(in.IPs) == 0 || len(in.IPs) > maxOwnerIPs {
 		return result.Result{}, fmt.Errorf("%w: network_id and 1 to %d ips are required", ErrInvalidInput, maxOwnerIPs)
 	}
@@ -40,12 +41,12 @@ func findIPOwner(ctx context.Context, s *fwd.Session, in findIPOwnerInput) (resu
 	if err != nil {
 		return result.Result{}, err
 	}
-	cx := fwd.Context(in.NetworkID, snap)
-	if !fwd.IsReady(snap) {
+	cx := modelport.SnapshotContext(in.NetworkID, snap)
+	if !session.IsReady(snap) {
 		return result.NewUnknown(findIPOwnerName, "No processed snapshot is available to answer from", cx, []string{"no processed snapshot; nothing was measured"},
 			result.Options{NextActions: []string{"investigate-collection-failure"}})
 	}
-	addrs, truncated, notes, err := loadIfaceAddrs(ctx, s, in.NetworkID, fwd.SnapshotID(cx))
+	addrs, truncated, notes, err := loadIfaceAddrs(ctx, s, in.NetworkID, modelport.SnapshotID(cx))
 	if err != nil {
 		return result.Result{}, err
 	}
@@ -97,7 +98,7 @@ func findIPOwner(ctx context.Context, s *fwd.Session, in findIPOwnerInput) (resu
 		}
 	}
 	var routeNote string
-	if cov, n := coveringRoutes(ctx, s, in.NetworkID, fwd.SnapshotID(cx), unowned); n != "" {
+	if cov, n := coveringRoutes(ctx, s, in.NetworkID, modelport.SnapshotID(cx), unowned); n != "" {
 		routeNote = n
 		for i, r := range rows {
 			if c, ok := cov[ips[i]]; ok && r["owner"] == nil && r["inside_connected_subnet"] == nil {
@@ -115,7 +116,7 @@ func findIPOwner(ctx context.Context, s *fwd.Session, in findIPOwnerInput) (resu
 	}
 	finding := fmt.Sprintf("%d of %d address(es) have a modelled owner (snapshot %s)", owned, len(ips), snap.ID)
 	return result.Build(findIPOwnerName, result.OK, finding, result.Deterministic, cx, result.Options{Limits: limits, NextActions: []string{"investigate-reachability"},
-		Evidence: []result.Evidence{result.NewEvidence(result.EvNQE, "runNqeQuery", fwd.SnapshotIDPtr(snap), map[string]any{"snapshot_id": string(snap.ID), "addresses": rows, "owned": owned, "interface_addresses_read": len(addrs)}, finding)}})
+		Evidence: []result.Evidence{result.NewEvidence(result.EvNQE, "runNqeQuery", session.SnapshotIDPtr(snap), map[string]any{"snapshot_id": string(snap.ID), "addresses": rows, "owned": owned, "interface_addresses_read": len(addrs)}, finding)}})
 }
 
 const (
@@ -125,7 +126,7 @@ const (
 
 // coveringRoutes finds, for addresses no interface carries and no connected subnet contains, the longest-prefix route that covers each in the network's IPv4 unicast tables (any VRF of any device): the prefix, how many
 // device-VRFs hold it and a sample of them with their next hops. Only routes longer than /0 are looked for; an address covered by default routes alone is reported as such. One query serves all the addresses.
-func coveringRoutes(ctx context.Context, s *fwd.Session, networkID, snapshotID string, ips []netip.Addr) (map[netip.Addr]map[string]any, string) {
+func coveringRoutes(ctx context.Context, s session.Session, networkID, snapshotID string, ips []netip.Addr) (map[netip.Addr]map[string]any, string) {
 	if len(ips) == 0 {
 		return nil, ""
 	}

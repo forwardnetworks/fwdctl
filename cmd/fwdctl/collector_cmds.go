@@ -10,25 +10,25 @@ import (
 	"strings"
 	"time"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/ports"
 	"github.com/spf13/cobra"
 )
 
 // collectorPackages are the client package types a user login can download from Forward. The collector installer is the regular package (linux: the .sh installer, windows: .exe, osx: .dmg);
 // the headless ones are plain archives (.tar.gz, .zip) for a manual install, and fwd.app serves them where an on-prem appserver does not.
-var collectorPackages = map[string]forward.ClientPackageType{
-	"headless-linux": forward.ClientPackageHeadlessLinux, "headless-windows": forward.ClientPackageHeadlessWindowsX64,
-	"linux": forward.ClientPackageLinux, "windows": forward.ClientPackageWindowsX64, "osx": forward.ClientPackageOSX,
+var collectorPackages = map[string]ports.ClientPackageType{
+	"headless-linux": ports.ClientPackageHeadlessLinux, "headless-windows": ports.ClientPackageHeadlessWindowsX64,
+	"linux": ports.ClientPackageLinux, "windows": ports.ClientPackageWindowsX64, "osx": ports.ClientPackageOSX,
 }
 
-type packageDownloader func(ctx context.Context, t forward.ClientPackageType, w io.Writer) (*forward.ClientPackage, error)
+type packageDownloader func(ctx context.Context, t ports.ClientPackageType, w io.Writer) (*ports.ClientPackage, error)
 
 func (a *app) collectorCmd() *cobra.Command {
 	c := parent(&cobra.Command{
 		Use: "collector", GroupID: "skills", Short: "get the Forward collector software for a host",
 		Example: "  fwdctl collector download --out ~/collector",
 		Long: "Downloads Forward's collector software with the logged-in credential, so a new collector host needs no browser. Registering the collector (its username and key) and attaching it to a network " +
-			"are separate steps: Settings > Collectors in Forward, then `fwdctl run edit-network` with object collector action assign.",
+			"are separate steps: `fwdctl run edit-platform` with area collectors action register (its key goes only to the env_file you name), then `fwdctl run edit-network` with object collector action assign.",
 	})
 	c.AddCommand(a.collectorDownloadCmd())
 	return c
@@ -56,8 +56,8 @@ func (a *app) collectorDownloadCmd() *cobra.Command {
 			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
 			defer cancel()
-			dl := func(ctx context.Context, t forward.ClientPackageType, w io.Writer) (*forward.ClientPackage, error) {
-				p, _, err := sess.Client.SoftwareCentral.DownloadClientPackage(ctx, t, w)
+			dl := func(ctx context.Context, t ports.ClientPackageType, w io.Writer) (*ports.ClientPackage, error) {
+				p, _, err := sess.API().SoftwareCentral.DownloadClientPackage(ctx, t, w)
 				return p, err
 			}
 			release := ""
@@ -78,7 +78,7 @@ func (a *app) collectorDownloadCmd() *cobra.Command {
 }
 
 // downloadCollector writes the package to a temporary file in dir and renames it to Forward's file name only when the download finished, so a cut connection never leaves a half package under the real name.
-func downloadCollector(ctx context.Context, dl packageDownloader, t forward.ClientPackageType, dir string, force bool, release string, stdout, stderr io.Writer) int {
+func downloadCollector(ctx context.Context, dl packageDownloader, t ports.ClientPackageType, dir string, force bool, release string, stdout, stderr io.Writer) int {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 3

@@ -5,18 +5,18 @@ import (
 	"fmt"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // planOrgCredential creates or deletes an organization-level HTTP credential (the org's own store, not a network's): the login a Tenable VM scanner uses. It is a LOGIN
 // credential whose username is the Tenable access key and whose secret (read from secret_file or secret_env, never the definition) is the secret key.
-func planOrgCredential(ctx context.Context, s *fwd.Session, in editSourceInput) (*networkPlan, error) {
+func planOrgCredential(ctx context.Context, s session.Session, in editSourceInput) (*networkPlan, error) {
 	if in.NetworkID != "" {
 		return nil, fmt.Errorf("%w: object org_credential is organization-level: give no network_id (a network's credentials are object credential)", ErrInvalidInput)
 	}
-	cur, _, err := s.Client.Credentials.ListOrgHTTP(ctx)
+	cur, _, err := s.API().Credentials.ListOrgHTTP(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -40,9 +40,9 @@ func planOrgCredential(ctx context.Context, s *fwd.Session, in editSourceInput) 
 				return nil, fmt.Errorf("%w: an organization credential named %q already exists (id %s)", ErrInvalidInput, c.Name, c.ID)
 			}
 		}
-		req := forward.HTTPCredentialRequest{Type: strings.ToUpper(def.Kind), Name: def.Name, Username: def.Username, LoginType: def.LoginType, AutoAssociate: def.AutoAssociate}
+		req := domain.HTTPCredentialRequest{Type: strings.ToUpper(def.Kind), Name: def.Name, Username: def.Username, LoginType: def.LoginType, AutoAssociate: def.AutoAssociate}
 		if in.Apply {
-			secs, err := sourceSecrets(in, "password")
+			secs, err := sourceSecrets(s, in, "password")
 			if err != nil {
 				return nil, err
 			}
@@ -56,7 +56,7 @@ func planOrgCredential(ctx context.Context, s *fwd.Session, in editSourceInput) 
 			undo:   "delete it (object org_credential action delete, name its id, confirm its id); Forward refuses the delete while a scanner uses it",
 			limits: []string{"the credential is stored in the organization, not in a network; the secret is stored by Forward and never read back", "a Tenable VM scanner takes this credential's id as credential_id"},
 			do: func(ctx context.Context) error {
-				_, _, err := s.Client.Credentials.CreateOrgHTTP(ctx, req)
+				_, _, err := s.API().Credentials.CreateOrgHTTP(ctx, req)
 				return err
 			},
 			// the id Forward assigned is what a scanner's credential_id takes, so it goes into the change and into the undo
@@ -69,7 +69,7 @@ func planOrgCredential(ctx context.Context, s *fwd.Session, in editSourceInput) 
 				}
 			},
 			verify: func(ctx context.Context) (bool, any, error) {
-				l, _, e := s.Client.Credentials.ListOrgHTTP(ctx)
+				l, _, e := s.API().Credentials.ListOrgHTTP(ctx)
 				for _, c := range l {
 					if c.Name == def.Name {
 						return c.Username == def.Username, map[string]any{"id": c.ID, "name": c.Name, "type": c.Type, "username": c.Username}, e
@@ -78,7 +78,7 @@ func planOrgCredential(ctx context.Context, s *fwd.Session, in editSourceInput) 
 				return false, nil, e
 			}}, nil
 	case "delete":
-		var x *forward.OrgHTTPCredential
+		var x *domain.OrgHTTPCredential
 		for i := range cur {
 			if cur[i].ID == in.Name {
 				x = &cur[i]
@@ -92,11 +92,11 @@ func planOrgCredential(ctx context.Context, s *fwd.Session, in editSourceInput) 
 			undo:   "none: create it again (the secret cannot be read back, so it must be given again)",
 			limits: []string{"Forward refuses the delete with a 400 while a scanner uses the credential; the secret is lost"},
 			do: func(ctx context.Context) error {
-				_, err := s.Client.Credentials.DeleteOrgHTTP(ctx, x.ID)
+				_, err := s.API().Credentials.DeleteOrgHTTP(ctx, x.ID)
 				return err
 			},
 			verify: func(ctx context.Context) (bool, any, error) {
-				l, _, e := s.Client.Credentials.ListOrgHTTP(ctx)
+				l, _, e := s.API().Credentials.ListOrgHTTP(ctx)
 				for _, c := range l {
 					if c.ID == x.ID {
 						return false, c.ID, e
@@ -105,5 +105,5 @@ func planOrgCredential(ctx context.Context, s *fwd.Session, in editSourceInput) 
 				return true, nil, e
 			}}, nil
 	}
-	return nil, fmt.Errorf("%w: object org_credential takes action create or delete (name is the credential id to delete)", ErrInvalidInput)
+	return nil, refuseAction(in.Object)
 }

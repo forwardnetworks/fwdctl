@@ -3,8 +3,6 @@ package main
 import (
 	"os"
 	"strings"
-
-	"github.com/forwardnetworks/fwdctl/fwd"
 )
 
 // The switches for running fwdctl inside a service on someone else's behalf (a hosted page, a Lambda). Each is an environment variable so the
@@ -17,19 +15,6 @@ import (
 //	FWDCTL_QUIET=1                    nothing on stderr but errors: no "against URL as USER" line, no progress, heartbeat or dry-run note
 //	FWDCTL_NO_STATE=1                 nothing read from or written to the user's config or cache: no saved login or profile, no daily update check, no auto-update
 //	                                  (credentials then come only from FORWARD_URL, FORWARD_USERNAME, FORWARD_PASSWORD and the flags)
-
-// guardFromEnv sets the session guards from FWDCTL_READONLY, FWDCTL_FORCE_REDACT and FWDCTL_ALLOW_NETWORKS.
-func guardFromEnv(cfg *fwd.Config) {
-	if envOn("FWDCTL_READONLY") {
-		cfg.ReadOnly = true
-	}
-	if envOn("FWDCTL_FORCE_REDACT") {
-		cfg.ForceRedact = true
-	}
-	if v, ok := os.LookupEnv("FWDCTL_ALLOW_NETWORKS"); ok {
-		cfg.AllowNetworks = strings.Split(v, ",") // set but empty is [""]: NewSession refuses it rather than allowing every network
-	}
-}
 
 func envOn(name string) bool {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv(name))) {

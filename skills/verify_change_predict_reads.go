@@ -8,10 +8,10 @@ import (
 	"sort"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 var firewallObjectKinds = []string{"address-objects", "address-groups", "application-objects", "application-groups", "url-objects", "service-objects", "service-groups", "user-objects", "zones"}
@@ -21,19 +21,19 @@ var predictProtocols = []string{"BGP", "OSPF", "IS_IS", "EIGRP", "RIP", "CONFIG"
 const predictPreviewLimit = "Preview route, source-read from Forward, not run on a live Forward"
 
 // predictBGPDiffs is verify-change view bgp_diffs: what a device's staged BGP advertisements change against the base snapshot, from the draft or one saved version.
-func predictBGPDiffs(ctx context.Context, s *fwd.Session, in verifyChangeInput) (result.Result, error) {
+func predictBGPDiffs(ctx context.Context, s session.Session, in verifyChangeInput) (result.Result, error) {
 	cx := result.Context{NetworkID: in.NetworkID, State: "current"}
 	if in.ChangeSetID == "" || in.Device == "" {
 		return result.Result{}, fmt.Errorf("%w: view bgp_diffs needs change_set_id and device", ErrInvalidInput)
 	}
-	var diffs []forward.BGPAdvertisementDiff
+	var diffs []domain.BGPAdvertisementDiff
 	var err error
 	which := "the uncommitted draft"
 	if in.CommitID != "" {
 		which = "version " + in.CommitID
-		diffs, _, err = s.Client.Predict.CommittedBGPAdvertisementDiffs(ctx, in.NetworkID, in.ChangeSetID, in.CommitID, in.Device)
+		diffs, _, err = s.API().Predict.CommittedBGPAdvertisementDiffs(ctx, in.NetworkID, in.ChangeSetID, in.CommitID, in.Device)
 	} else {
-		diffs, _, err = s.Client.Predict.BGPAdvertisementDiffs(ctx, in.NetworkID, in.ChangeSetID, in.Device)
+		diffs, _, err = s.API().Predict.BGPAdvertisementDiffs(ctx, in.NetworkID, in.ChangeSetID, in.Device)
 	}
 	if err != nil {
 		if r, ok := denialResult(verifyChangeName, err, cx, "reading the BGP advertisement diffs"); ok {
@@ -53,7 +53,7 @@ func predictBGPDiffs(ctx context.Context, s *fwd.Session, in verifyChangeInput) 
 }
 
 // predictObjects is verify-change view objects: a firewall's address, service, application, url, user objects and zones as the change set holds them.
-func predictObjects(ctx context.Context, s *fwd.Session, in verifyChangeInput) (result.Result, error) {
+func predictObjects(ctx context.Context, s session.Session, in verifyChangeInput) (result.Result, error) {
 	cx := result.Context{NetworkID: in.NetworkID, State: "current"}
 	if in.ChangeSetID == "" || in.Device == "" || in.ObjectKind == "" {
 		return result.Result{}, fmt.Errorf("%w: view objects needs change_set_id, device and object_kind (%s)", ErrInvalidInput, strings.Join(firewallObjectKinds, ", "))
@@ -65,31 +65,54 @@ func predictObjects(ctx context.Context, s *fwd.Session, in verifyChangeInput) (
 	if !ok {
 		return result.Result{}, fmt.Errorf("%w: object_kind is one of %s", ErrInvalidInput, strings.Join(firewallObjectKinds, ", "))
 	}
-	raw, _, err := s.Client.Predict.FirewallObjects(ctx, in.NetworkID, in.ChangeSetID, in.Device, forward.FirewallObjectKind(in.ObjectKind))
+	raw, _, err := s.API().Predict.FirewallObjects(ctx, in.NetworkID, in.ChangeSetID, in.Device, domain.FirewallObjectKind(in.ObjectKind))
 	if err != nil {
 		if r, ok := denialResult(verifyChangeName, err, cx, "reading the firewall objects"); ok {
 			return r, nil
 		}
 		return result.Result{}, err
 	}
-	var items []json.RawMessage
-	if json.Unmarshal(raw, &items) != nil {
-		items = []json.RawMessage{raw}
-	}
+	items, counted := listedObjects(raw)
 	shown, om := result.Cap(items, 100, "objects", "the first 100 are listed")
 	finding := fmt.Sprintf("%s on %s in change set %s: %d item(s)", in.ObjectKind, in.Device, in.ChangeSetID, len(items))
+	detail := map[string]any{"change_set_id": in.ChangeSetID, "device": in.Device, "object_kind": in.ObjectKind, "count": len(items), "items": shown}
+	if !counted {
+		finding = fmt.Sprintf("%s on %s in change set %s: the reply is not a list that this skill knows, so how many there are is unknown", in.ObjectKind, in.Device, in.ChangeSetID)
+		delete(detail, "count")
+	}
 	return result.Build(verifyChangeName, result.OK, finding, result.Deterministic, cx, result.Options{Omitted: om, NextActions: []string{"edit-change-set"},
 		Limits:   []string{"items are Forward's own JSON for the kind, unparsed; " + predictPreviewLimit},
-		Evidence: []result.Evidence{result.NewEvidence(result.EvPredict, "predictObjects", nil, map[string]any{"change_set_id": in.ChangeSetID, "device": in.Device, "object_kind": in.ObjectKind, "count": len(items), "items": shown}, finding)}})
+		Evidence: []result.Evidence{result.NewEvidence(result.EvPredict, "predictObjects", nil, detail, finding)}})
+}
+
+// listedObjects are the items of a reply. Forward wraps the list of a kind in an object, such as {"serviceObjects": [...]}. With no list, or more
+// than one, the reply itself is the one item and is not counted.
+func listedObjects(raw json.RawMessage) (items []json.RawMessage, counted bool) {
+	if json.Unmarshal(raw, &items) == nil && items != nil {
+		return items, true
+	}
+	var wrapped map[string]json.RawMessage
+	_ = json.Unmarshal(raw, &wrapped) // what is not an object has no members
+	lists := 0
+	for _, v := range wrapped {
+		var in []json.RawMessage
+		if json.Unmarshal(v, &in) == nil && in != nil {
+			items, lists = in, lists+1
+		}
+	}
+	if lists == 1 {
+		return items, true
+	}
+	return []json.RawMessage{raw}, false
 }
 
 // predictChecks is verify-change view checks: the NQE checks added to a change set.
-func predictChecks(ctx context.Context, s *fwd.Session, in verifyChangeInput) (result.Result, error) {
+func predictChecks(ctx context.Context, s session.Session, in verifyChangeInput) (result.Result, error) {
 	cx := result.Context{NetworkID: in.NetworkID, State: "current"}
 	if in.ChangeSetID == "" {
 		return result.Result{}, fmt.Errorf("%w: view checks needs change_set_id", ErrInvalidInput)
 	}
-	checks, _, err := s.Client.Predict.ChangeSetNQEChecks(ctx, in.NetworkID, in.ChangeSetID)
+	checks, _, err := s.API().Predict.ChangeSetNQEChecks(ctx, in.NetworkID, in.ChangeSetID)
 	if err != nil {
 		if r, ok := denialResult(verifyChangeName, err, cx, "reading the change set's NQE checks"); ok {
 			return r, nil
@@ -108,10 +131,10 @@ func predictChecks(ctx context.Context, s *fwd.Session, in verifyChangeInput) (r
 }
 
 // predictCommands is verify-change view commands: the vendor OSes Predict models, and for one OS the commands it accepts per protocol (Forward's own rendering).
-func predictCommands(ctx context.Context, s *fwd.Session, in verifyChangeInput) (result.Result, error) {
+func predictCommands(ctx context.Context, s session.Session, in verifyChangeInput) (result.Result, error) {
 	cx := result.Context{NetworkID: in.NetworkID, State: "current"}
 	if in.OS == "" {
-		oses, _, err := s.Client.Predict.PredictOSes(ctx)
+		oses, _, err := s.API().Predict.PredictOSes(ctx)
 		if err != nil {
 			if r, ok := denialResult(verifyChangeName, err, cx, "reading the OSes Predict models"); ok {
 				return r, nil
@@ -135,9 +158,9 @@ func predictCommands(ctx context.Context, s *fwd.Session, in verifyChangeInput) 
 	if !known {
 		return result.Result{}, fmt.Errorf("%w: protocol is one of %s", ErrInvalidInput, strings.Join(predictProtocols, ", "))
 	}
-	text, _, err := s.Client.Predict.AllowedCommands(ctx, in.OS, forward.PredictProtocol(proto))
+	text, _, err := s.API().Predict.AllowedCommands(ctx, in.OS, domain.PredictProtocol(proto))
 	if err != nil {
-		if errors.Is(err, forward.ErrAllowedCommandsUnavailable) {
+		if errors.Is(err, domain.ErrAllowedCommandsUnavailable) {
 			return result.NewUnknown(verifyChangeName, fmt.Sprintf("Forward failed to build the command list for %s (HTTP 500)", in.OS), cx,
 				[]string{"Forward answers 500 for the command list of every protocol on cisco_ios, cisco_ios_xe, cisco_ios_xr, cisco_nxos, cisco_asa and arista_eos: a Forward bug (its command-tree printer has no cycle guard and overflows the stack), found by running Forward's code on its trees, present in the primary, stable and master source we checked; only juniper_srx answers. This is not an empty list and not a statement that the OS has no commands. Do not rely on this view for those OSes; the change set's own validation (edit-change-set command_errors) still runs, and is advisory. " + predictPreviewLimit}, result.Options{NextActions: []string{"edit-change-set"}})
 		}

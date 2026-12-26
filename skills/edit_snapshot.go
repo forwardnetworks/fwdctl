@@ -6,10 +6,11 @@ import (
 	"fmt"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/modelport"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const editSnapshotName = "edit-snapshot"
@@ -32,7 +33,7 @@ type editSnapshotInput struct {
 // editSnapshot is the one place to change a snapshot or how a network keeps its snapshots: set its note, reprocess or invalidate it, favorite it, delete it, or set the network's
 // retention policy. The note and reprocess actions are the retired skills edit-snapshot and edit-snapshot (which stay as aliases); every other action is new. Each is
 // a dry run unless apply is true, says what cannot be undone, and the destructive ones (delete, retention policy) need confirm.
-func editSnapshot(ctx context.Context, s *fwd.Session, raw json.RawMessage) (result.Result, error) {
+func editSnapshot(ctx context.Context, s session.Session, raw json.RawMessage) (result.Result, error) {
 	var in editSnapshotInput
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return result.Result{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
@@ -70,7 +71,7 @@ func snapshotBusy(state string) bool {
 	return false
 }
 
-func snapshotLifecycle(ctx context.Context, s *fwd.Session, in editSnapshotInput) (result.Result, error) {
+func snapshotLifecycle(ctx context.Context, s session.Session, in editSnapshotInput) (result.Result, error) {
 	if in.NetworkID == "" || in.SnapshotID == "" {
 		return result.Result{}, fmt.Errorf("%w: network_id and snapshot_id are required", ErrInvalidInput)
 	}
@@ -97,7 +98,7 @@ func snapshotLifecycle(ctx context.Context, s *fwd.Session, in editSnapshotInput
 		return result.NewUnknown(editSnapshotName, fmt.Sprintf("The network holds no snapshot %s", in.SnapshotID), cx,
 			[]string{"no such snapshot in this network (ids are matched exactly); nothing was changed"}, result.Options{NextActions: []string{"inspect-snapshots"}})
 	}
-	cx = fwd.Context(in.NetworkID, sn)
+	cx = modelport.SnapshotContext(in.NetworkID, sn)
 	before := map[string]any{"snapshot_id": in.SnapshotID, "state": sn.State, "created_at": sn.CreatedAt, "note": nilIfEmpty(sn.Note), "devices": sn.TotalDevices}
 	ev := func(extra map[string]any) []result.Evidence {
 		d := map[string]any{"action": in.Action, "mode": mode, "before": before}
@@ -107,7 +108,7 @@ func snapshotLifecycle(ctx context.Context, s *fwd.Session, in editSnapshotInput
 		return []result.Evidence{result.NewEvidence(result.EvState, "editSnapshot", cx.SnapshotID, d, "")}
 	}
 	// Only invalidate and delete are refused while Forward works on the snapshot. A favorite is a metadata write that Forward's SnapshotService.addFavoriteSnapshot makes without looking at the state
-	// (it changes retention only), so favorite and unfavorite go through (a Wells-network peer needed to favorite a snapshot that was reprocessing for ~99 minutes).
+	// (it changes retention only), so favorite and unfavorite go through (a field investigation needed to favorite a snapshot that was reprocessing for ~99 minutes).
 	if snapshotBusy(sn.State) && (in.Action == "invalidate" || in.Action == "delete") {
 		return result.Build(editSnapshotName, result.Failed, fmt.Sprintf("Refused, nothing was changed: snapshot %s is %s, which Forward is working on now", in.SnapshotID, sn.State), result.Deterministic, cx,
 			result.Options{Mode: mode, Evidence: ev(nil), Limits: []string{"wait for it to finish (inspect-snapshots shows its state), then run this again"}})
@@ -145,13 +146,13 @@ func snapshotLifecycle(ctx context.Context, s *fwd.Session, in editSnapshotInput
 	var aerr error
 	switch in.Action {
 	case "invalidate":
-		_, _, aerr = s.Client.Snapshots.Invalidate(ctx, in.SnapshotID)
+		_, _, aerr = s.API().Snapshots.Invalidate(ctx, in.SnapshotID)
 	case "favorite":
-		_, aerr = s.Client.Snapshots.Favorite(ctx, in.SnapshotID)
+		_, aerr = s.API().Snapshots.Favorite(ctx, in.SnapshotID)
 	case "unfavorite":
-		_, aerr = s.Client.Snapshots.Unfavorite(ctx, in.SnapshotID)
+		_, aerr = s.API().Snapshots.Unfavorite(ctx, in.SnapshotID)
 	case "delete":
-		_, aerr = s.Client.Snapshots.Delete(ctx, in.SnapshotID)
+		_, aerr = s.API().Snapshots.Delete(ctx, in.SnapshotID)
 	}
 	if aerr != nil {
 		return result.Result{}, fmt.Errorf("the %s failed, nothing is known to have changed: %w", in.Action, aerr)
@@ -188,7 +189,7 @@ type retentionDefinition struct {
 	Older       string `json:"older"`
 }
 
-func snapshotRetentionPolicy(ctx context.Context, s *fwd.Session, in editSnapshotInput) (result.Result, error) {
+func snapshotRetentionPolicy(ctx context.Context, s session.Session, in editSnapshotInput) (result.Result, error) {
 	if in.NetworkID == "" {
 		return result.Result{}, fmt.Errorf("%w: retention_policy needs network_id", ErrInvalidInput)
 	}
@@ -212,7 +213,7 @@ func snapshotRetentionPolicy(ctx context.Context, s *fwd.Session, in editSnapsho
 		mode = result.ModeApplied
 	}
 	cx := result.Context{NetworkID: in.NetworkID, State: "current"}
-	cur, _, err := s.Client.Networks.GetSnapshotRetentionPolicy(ctx, in.NetworkID)
+	cur, _, err := s.API().Networks.GetSnapshotRetentionPolicy(ctx, in.NetworkID)
 	if err != nil {
 		return result.Result{}, err
 	}
@@ -222,13 +223,13 @@ func snapshotRetentionPolicy(ctx context.Context, s *fwd.Session, in editSnapsho
 	}
 	for _, f := range []struct {
 		from string
-		to   *forward.SnapshotRetentionGranularity
+		to   *domain.SnapshotRetentionGranularity
 	}{{def.LastWeek, &want.LastWeek}, {def.LastMonth, &want.LastMonth}, {def.LastQuarter, &want.LastQuarter}, {def.LastYear, &want.LastYear}, {def.Older, &want.Older}} {
 		if f.from != "" {
-			*f.to = forward.SnapshotRetentionGranularity(strings.ToUpper(f.from))
+			*f.to = domain.SnapshotRetentionGranularity(strings.ToUpper(f.from))
 		}
 	}
-	toMap := func(p forward.SnapshotRetentionPolicy) map[string]any {
+	toMap := func(p domain.SnapshotRetentionPolicy) map[string]any {
 		return map[string]any{"enabled": p.Enabled, "lastWeek": p.LastWeek, "lastMonth": p.LastMonth, "lastQuarter": p.LastQuarter, "lastYear": p.LastYear, "older": p.Older}
 	}
 	ch := result.Change{Action: "set_snapshot_retention_policy", Target: "network " + in.NetworkID, Before: toMap(*cur), After: toMap(want), Reversible: false,
@@ -252,11 +253,11 @@ func snapshotRetentionPolicy(ctx context.Context, s *fwd.Session, in editSnapsho
 		return result.Build(editSnapshotName, result.OK, fmt.Sprintf("Dry run: would change the snapshot retention policy of network %s. Nothing was changed; run again with apply=true and confirm=%q", in.NetworkID, in.NetworkID), result.Deterministic, cx,
 			result.Options{Mode: result.ModeDryRun, Changes: []result.Change{ch}, Evidence: ev(nil), Limits: limits, NextActions: []string{"inspect-snapshots"}})
 	}
-	if _, err := s.Client.Networks.SetSnapshotRetentionPolicy(ctx, in.NetworkID, want); err != nil {
+	if _, err := s.API().Networks.SetSnapshotRetentionPolicy(ctx, in.NetworkID, want); err != nil {
 		return result.Result{}, fmt.Errorf("the policy was not saved, nothing is known to have changed: %w", err)
 	}
 	ch.Applied = true
-	now, _, rerr := s.Client.Networks.GetSnapshotRetentionPolicy(ctx, in.NetworkID)
+	now, _, rerr := s.API().Networks.GetSnapshotRetentionPolicy(ctx, in.NetworkID)
 	if rerr != nil {
 		return result.Result{}, fmt.Errorf("the policy was sent but reading it back failed, so it is not proven: %w", rerr)
 	}

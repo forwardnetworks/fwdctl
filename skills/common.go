@@ -7,15 +7,15 @@ import (
 	"sort"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // resolveSnapshot returns the named snapshot, or the newest processed, non-predicted one. nil means there
 // is nothing to read.
-func resolveSnapshot(ctx context.Context, s *fwd.Session, networkID, snapshotID string) (*forward.Snapshot, error) {
+func resolveSnapshot(ctx context.Context, s session.Session, networkID, snapshotID string) (*domain.Snapshot, error) {
 	if snapshotID != "" {
 		return s.Snapshot(ctx, networkID, snapshotID)
 	}

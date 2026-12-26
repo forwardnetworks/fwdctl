@@ -174,3 +174,18 @@ func TestEdgeAssetsViewWarnsWhenTwoIncludedAssetsShareAMAC(t *testing.T) {
 		t.Errorf("only an included pair that shares a MAC: %s %v", d, r.Limits)
 	}
 }
+
+// critical_assets gives an asset's id as a JSON string ("77"); the direct and transitive views take it as given, string or number, and refuse an id that is not a number.
+func TestThreatExposureAssetIdIsTakenAsTheStringCriticalAssetsGives(t *testing.T) {
+	for _, opt := range []string{
+		`{"view":"direct","definition_id":"d1","asset_id":"77"}`,
+		`{"view":"transitive","definition_id":"d1","asset_id":"77"}`,
+	} {
+		if r := teRun(t, teRoutes(), opt); r.Status != result.OK {
+			t.Errorf("%s: %s %s", opt, r.Status, jsonOf(r))
+		}
+	}
+	if _, _, err := runSkill(t, "inspect-vulnerabilities", teRoutes(), `{"network_id":"n1","snapshot_id":"s1","threat_exposure_experimental":{"view":"direct","definition_id":"d1","asset_id":"db01"}}`); err == nil {
+		t.Error("an asset id that is not a number is refused")
+	}
+}

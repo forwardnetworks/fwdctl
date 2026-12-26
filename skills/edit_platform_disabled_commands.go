@@ -8,9 +8,9 @@ import (
 	"sort"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // Default version range for a disabled command: every version. Forward compares dotted numeric versions with zero padding, so "99999" is above any real version.
@@ -41,7 +41,7 @@ var upperClass = regexp.MustCompile(`\\[A-Z]`)
 
 // planDisabledCommands turns built-in collection commands off org-wide, or back on. Forward replaces the whole map on a patch, so each entry is added or removed by reading the map, changing a copy, and sending
 // all of it back, read again right before the write. It is organization-wide and takes effect at the next collection.
-func planDisabledCommands(ctx context.Context, s *fwd.Session, in editPlatformInput) (*networkPlan, error) {
+func planDisabledCommands(ctx context.Context, s session.Session, in editPlatformInput) (*networkPlan, error) {
 	var def struct {
 		Disable []disableEntry `json:"disable_commands"`
 		Enable  []struct {
@@ -87,28 +87,28 @@ func planDisabledCommands(ctx context.Context, s *fwd.Session, in editPlatformIn
 	if len(def.Disable)+len(def.Enable) == 0 {
 		return nil, fmt.Errorf("%w: give disable_commands or enable_commands", ErrInvalidInput)
 	}
-	read := func(ctx context.Context) (map[string][]forward.DisabledCommand, error) {
-		cur, _, err := s.Client.Collectors.GetOrganizationSettings(ctx)
+	read := func(ctx context.Context) (map[string][]domain.DisabledCommand, error) {
+		cur, _, err := s.API().Collectors.GetOrganizationSettings(ctx)
 		if err != nil {
 			return nil, err
 		}
-		out := map[string][]forward.DisabledCommand{}
+		out := map[string][]domain.DisabledCommand{}
 		if cur != nil {
 			for k, v := range cur.DisabledCommands {
-				out[k] = append([]forward.DisabledCommand(nil), v...)
+				out[k] = append([]domain.DisabledCommand(nil), v...)
 			}
 		}
 		return out, nil
 	}
 	// compose applies the changes to a copy of the map; it reports what changed
-	compose := func(cur map[string][]forward.DisabledCommand) (map[string][]forward.DisabledCommand, []string, error) {
-		next := map[string][]forward.DisabledCommand{}
+	compose := func(cur map[string][]domain.DisabledCommand) (map[string][]domain.DisabledCommand, []string, error) {
+		next := map[string][]domain.DisabledCommand{}
 		for k, v := range cur {
-			next[k] = append([]forward.DisabledCommand(nil), v...)
+			next[k] = append([]domain.DisabledCommand(nil), v...)
 		}
 		var changes []string
 		for _, e := range def.Disable {
-			want := forward.DisabledCommand{Command: e.Command, Version: forward.DisabledCommandVersion{Start: e.VersionStart, End: e.VersionEnd}}
+			want := domain.DisabledCommand{Command: e.Command, Version: domain.DisabledCommandVersion{Start: e.VersionStart, End: e.VersionEnd}}
 			dup := false
 			for _, x := range next[e.DeviceType] {
 				if x == want {
@@ -157,7 +157,7 @@ func planDisabledCommands(ctx context.Context, s *fwd.Session, in editPlatformIn
 	for _, e := range def.Enable {
 		types[e.DeviceType] = true
 	}
-	view := func(m map[string][]forward.DisabledCommand) map[string]any {
+	view := func(m map[string][]domain.DisabledCommand) map[string]any {
 		out := map[string]any{}
 		for t := range types {
 			out[t] = m[t]
@@ -196,7 +196,7 @@ func planDisabledCommands(ctx context.Context, s *fwd.Session, in editPlatformIn
 			if err != nil {
 				return err
 			}
-			_, err = s.Client.Collectors.PatchOrganizationSettings(ctx, forward.OrgCollectionSettingsPatch{DisabledCommands: &merged})
+			_, err = s.API().Collectors.PatchOrganizationSettings(ctx, domain.OrgCollectionSettingsPatch{DisabledCommands: &merged})
 			if err != nil && strings.Contains(strings.ToLower(err.Error()), "unrecogni") {
 				return fmt.Errorf("this Forward does not accept disabledCommands (it arrived in 26.8.3); nothing changed: %w", err)
 			}

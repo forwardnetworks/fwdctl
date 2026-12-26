@@ -8,6 +8,7 @@ metadata:
   summary: "users, roles, access groups"
   maturity: "1"
   class: write
+  placement: "credential"
   effect: "org"
   secrets: "true"
   reversible: "true"
@@ -39,6 +40,8 @@ An **organization administrator** (MANAGE_USER_ACCOUNTS). A network `ADMIN` cann
 | `create_group` | `group` (the new name), `identity_provider_groups`, `network_roles` (network id to role) or `admin: true` for an organization administrator group (with `confirm`) | delete the group |
 | `update_group` | `group`, any of `identity_provider_groups`, `network_roles` (replaces the whole map) | update with the values in before |
 | `delete_group` | `group`, `confirm` | create it again from before |
+
+A delete whose read-back fails is **unknown**: it was sent and is not confirmed, so read the current state before running it again.
 
 A user is matched exactly by id, username or email, a group by id or name. `confirm` is the username or group name, required for what widens access to everything or cannot be undone. `apply` defaults to false.
 

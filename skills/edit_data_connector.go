@@ -9,10 +9,10 @@ import (
 	"strings"
 	"time"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const editDataConnectorName = "edit-data-connector"
@@ -66,10 +66,10 @@ func hasField(raw json.RawMessage, path ...string) bool {
 	return ok
 }
 
-func toSDKEndpoints(in []dcEndpointInput) []forward.HTTPEndpoint {
-	out := make([]forward.HTTPEndpoint, 0, len(in))
+func toSDKEndpoints(in []dcEndpointInput) []domain.HTTPEndpoint {
+	out := make([]domain.HTTPEndpoint, 0, len(in))
 	for _, e := range in {
-		out = append(out, forward.HTTPEndpoint{Name: e.Name, Path: e.Path})
+		out = append(out, domain.HTTPEndpoint{Name: e.Name, Path: e.Path})
 	}
 	return out
 }
@@ -81,7 +81,7 @@ func dcEvidence(action string, detail map[string]any) []result.Evidence {
 // editDataConnector manages a network's data connectors (per-network HTTP sources the Collector polls each collection, exposed to NQE as
 // network.dataConnectors), unlike a data file (edit-data-file), which is organization-wide: add, update, delete, or run a connectivity test.
 // This skill does not set a connector's paginationModel (an endpoint's pagination shape varies by type); it manages static endpoints only.
-func editDataConnector(ctx context.Context, s *fwd.Session, raw json.RawMessage) (result.Result, error) {
+func editDataConnector(ctx context.Context, s session.Session, raw json.RawMessage) (result.Result, error) {
 	var in editDataConnectorInput
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return result.Result{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
@@ -114,11 +114,11 @@ func editDataConnector(ctx context.Context, s *fwd.Session, raw json.RawMessage)
 	}
 }
 
-func planDataConnectorAdd(ctx context.Context, s *fwd.Session, in editDataConnectorInput, cx result.Context, mode string) (result.Result, error) {
+func planDataConnectorAdd(ctx context.Context, s session.Session, in editDataConnectorInput, cx result.Context, mode string) (result.Result, error) {
 	if in.BaseURL == "" || len(in.Endpoints) == 0 {
 		return result.Result{}, fmt.Errorf("%w: add needs base_url and at least one endpoint", ErrInvalidInput)
 	}
-	existing, err := s.DataConnector(ctx, in.NetworkID, in.Name, forward.DataConnectorReadOptions{})
+	existing, err := s.DataConnector(ctx, in.NetworkID, in.Name, domain.DataConnectorReadOptions{})
 	if err != nil {
 		return result.Result{}, err
 	}
@@ -133,12 +133,12 @@ func planDataConnectorAdd(ctx context.Context, s *fwd.Session, in editDataConnec
 		return result.Build(editDataConnectorName, result.OK, fmt.Sprintf("Dry run: would add data connector %q to network %s (%d endpoint(s)). Nothing was changed; run again with apply=true", in.Name, in.NetworkID, len(in.Endpoints)),
 			result.Deterministic, cx, result.Options{Mode: result.ModeDryRun, Changes: []result.Change{ch}, Limits: limits, Evidence: dcEvidence("add", after)})
 	}
-	created, err := s.AddDataConnector(ctx, in.NetworkID, forward.NewDataConnector{Name: in.Name, BaseURL: in.BaseURL, DisableSSLValidation: in.DisableSSLValidation, CredentialID: in.Refs.CredentialID, ProxyServerID: in.Refs.ProxyServerID, ExtraHeaders: in.ExtraHeaders, Endpoints: toSDKEndpoints(in.Endpoints), Collect: in.Collect, CollectorID: in.Refs.CollectorID})
+	created, err := s.AddDataConnector(ctx, in.NetworkID, domain.NewDataConnector{Name: in.Name, BaseURL: in.BaseURL, DisableSSLValidation: in.DisableSSLValidation, CredentialID: in.Refs.CredentialID, ProxyServerID: in.Refs.ProxyServerID, ExtraHeaders: in.ExtraHeaders, Endpoints: toSDKEndpoints(in.Endpoints), Collect: in.Collect, CollectorID: in.Refs.CollectorID})
 	if err != nil {
 		return result.Result{}, fmt.Errorf("adding the data connector failed, nothing is known to have changed: %w", err)
 	}
 	ch.Applied = true
-	now, rerr := s.DataConnector(ctx, in.NetworkID, in.Name, forward.DataConnectorReadOptions{})
+	now, rerr := s.DataConnector(ctx, in.NetworkID, in.Name, domain.DataConnectorReadOptions{})
 	if rerr != nil {
 		return result.Result{}, fmt.Errorf("the add was sent but reading the connector back failed, so it is not proven: %w", rerr)
 	}
@@ -151,8 +151,8 @@ func planDataConnectorAdd(ctx context.Context, s *fwd.Session, in editDataConnec
 			Evidence: dcEvidence("add", map[string]any{"name": created.Name, "endpoints": len(created.Endpoints)})})
 }
 
-func planDataConnectorUpdate(ctx context.Context, s *fwd.Session, in editDataConnectorInput, raw json.RawMessage, cx result.Context, mode string) (result.Result, error) {
-	existing, err := s.DataConnector(ctx, in.NetworkID, in.Name, forward.DataConnectorReadOptions{})
+func planDataConnectorUpdate(ctx context.Context, s session.Session, in editDataConnectorInput, raw json.RawMessage, cx result.Context, mode string) (result.Result, error) {
+	existing, err := s.DataConnector(ctx, in.NetworkID, in.Name, domain.DataConnectorReadOptions{})
 	if err != nil {
 		return result.Result{}, err
 	}
@@ -160,7 +160,7 @@ func planDataConnectorUpdate(ctx context.Context, s *fwd.Session, in editDataCon
 		return result.Build(editDataConnectorName, result.Failed, fmt.Sprintf("Refused, nothing was changed: no data connector named %q on network %s", in.Name, in.NetworkID),
 			result.Deterministic, cx, result.Options{Mode: mode, Evidence: dcEvidence("update", map[string]any{"name": in.Name, "found": false})})
 	}
-	patch := forward.DataConnectorPatch{ExtraHeaders: in.ExtraHeaders, Collect: in.Collect, DisableSSLValidation: in.DisableSSLValidation}
+	patch := domain.DataConnectorPatch{ExtraHeaders: in.ExtraHeaders, Collect: in.Collect, DisableSSLValidation: in.DisableSSLValidation}
 	after := map[string]any{}
 	if in.BaseURL != "" {
 		patch.BaseURL = &in.BaseURL
@@ -211,8 +211,8 @@ func planDataConnectorUpdate(ctx context.Context, s *fwd.Session, in editDataCon
 			Evidence: dcEvidence("update", map[string]any{"base_url": updated.BaseURL, "endpoints": len(updated.Endpoints)})})
 }
 
-func planDataConnectorDelete(ctx context.Context, s *fwd.Session, in editDataConnectorInput, cx result.Context, mode string) (result.Result, error) {
-	existing, err := s.DataConnector(ctx, in.NetworkID, in.Name, forward.DataConnectorReadOptions{})
+func planDataConnectorDelete(ctx context.Context, s session.Session, in editDataConnectorInput, cx result.Context, mode string) (result.Result, error) {
+	existing, err := s.DataConnector(ctx, in.NetworkID, in.Name, domain.DataConnectorReadOptions{})
 	if err != nil {
 		return result.Result{}, err
 	}
@@ -236,7 +236,7 @@ func planDataConnectorDelete(ctx context.Context, s *fwd.Session, in editDataCon
 		return result.Result{}, fmt.Errorf("the delete failed, nothing is known to have changed: %w", err)
 	}
 	ch.Applied = true
-	now, rerr := s.DataConnector(ctx, in.NetworkID, in.Name, forward.DataConnectorReadOptions{})
+	now, rerr := s.DataConnector(ctx, in.NetworkID, in.Name, domain.DataConnectorReadOptions{})
 	if rerr != nil {
 		return result.Result{}, fmt.Errorf("the delete was sent but reading it back failed, so it is not proven: %w", rerr)
 	}
@@ -248,11 +248,11 @@ func planDataConnectorDelete(ctx context.Context, s *fwd.Session, in editDataCon
 		result.Deterministic, cx, result.Options{Mode: result.ModeApplied, Changes: []result.Change{ch}, Limits: limits, Evidence: dcEvidence("delete", before)})
 }
 
-func planDataConnectorTest(ctx context.Context, s *fwd.Session, in editDataConnectorInput, cx result.Context) (result.Result, error) {
+func planDataConnectorTest(ctx context.Context, s session.Session, in editDataConnectorInput, cx result.Context) (result.Result, error) {
 	if in.Apply {
 		return result.Result{}, fmt.Errorf("%w: test is a read-only connectivity check, not a write; apply does not apply to it", ErrInvalidInput)
 	}
-	existing, err := s.DataConnector(ctx, in.NetworkID, in.Name, forward.DataConnectorReadOptions{})
+	existing, err := s.DataConnector(ctx, in.NetworkID, in.Name, domain.DataConnectorReadOptions{})
 	if err != nil {
 		return result.Result{}, err
 	}
@@ -260,7 +260,7 @@ func planDataConnectorTest(ctx context.Context, s *fwd.Session, in editDataConne
 		return result.Build(editDataConnectorName, result.Failed, fmt.Sprintf("Refused: no data connector named %q on network %s", in.Name, in.NetworkID), result.Deterministic, cx,
 			result.Options{Mode: result.ModeApplied, Evidence: dcEvidence("test", map[string]any{"name": in.Name, "found": false})})
 	}
-	testCtx, cancel := context.WithTimeout(ctx, forward.DataConnectorTestTimeout+10*time.Second)
+	testCtx, cancel := context.WithTimeout(ctx, domain.DataConnectorTestTimeout+10*time.Second)
 	defer cancel()
 	res, err := s.TestDataConnector(testCtx, in.NetworkID, in.Name)
 	if err != nil {

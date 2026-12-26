@@ -44,8 +44,11 @@
         "scope": { "enum": ["account"], "description": "Set only for an account-level result (such as the list of networks), which has no network_id." },
         "snapshot_id": { "type": ["string", "null"] },
         "snapshot_time": { "type": ["string", "null"] },
-        "state": { "enum": ["current", "historical", "predicted"] }
-      }
+        "state": { "enum": ["current", "historical", "predicted"] },
+        "system": { "type": "string", "minLength": 1, "description": "The system the result was read from when it was not Forward (for example kairos, datum)." },
+        "reference": { "type": "string", "minLength": 1, "description": "What that system calls the read (a transaction, a check id). Needs system." }
+      },
+      "dependentRequired": { "reference": ["system"] }
     },
     "mode": {
       "enum": ["dry_run", "applied"],
@@ -60,6 +63,33 @@
       "enum": ["refused", "invalid_input", "auth", "forbidden", "not_found", "rate_limited", "timeout", "tls", "connection", "upstream", "rejected", "other"],
       "description": "Set only when status is error: why the run could not complete, for a caller that branches without parsing the finding. refused = this session's guard stopped it before it was sent (read-only, network allow-list)."
     },
+    "error": {
+      "type": "object",
+      "required": ["code", "retryable"],
+      "additionalProperties": false,
+      "description": "Set only when status is error: the structured form of the failure. code is the finer reason when error_kind is also set.",
+      "properties": {
+        "code": { "type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$" },
+        "message": { "type": "string" },
+        "hint": { "type": "string", "description": "What to try next." },
+        "field": { "type": "string", "description": "The input at fault, when one is." },
+        "retryable": { "type": "boolean" }
+      }
+    },
+    "links": {
+      "type": "array",
+      "description": "Forward UI pages for the objects this result names; omitted when none. A link with basis source was read from Forward's UI source and has not been opened on a live Forward. A named kind with no confirmed route, or whose route lacks an id, has no link, and limits says so; a link that would carry a predicted snapshot is not given, and limits says so too.",
+      "items": {
+        "type": "object",
+        "required": ["kind", "url"],
+        "additionalProperties": false,
+        "properties": {
+          "kind": { "type": "string" },
+          "url": { "type": "string" },
+          "basis": { "enum": ["source"], "description": "Set only for a route read from Forward's UI source that nobody has opened on a live Forward; omitted for an opened route." }
+        }
+      }
+    },
     "operations": {
       "type": "array",
       "description": "Optional operation log: every Forward call the skill made (for audit and API-gap analysis).",
@@ -67,6 +97,14 @@
     }
   },
   "allOf": [
+    {
+      "if": { "required": ["error"] },
+      "then": { "properties": { "status": { "const": "error" } } }
+    },
+    {
+      "if": { "properties": { "status": { "const": "ok" } } },
+      "then": { "properties": { "evidence": { "contains": { "properties": { "type": { "not": { "const": "intent" } } } } } } }
+    },
     {
       "if": { "properties": { "status": { "enum": ["ok", "failed"] } } },
       "then": {
@@ -98,23 +136,29 @@
         "after": {},
         "applied": { "type": "boolean" },
         "reversible": { "type": "boolean" },
-        "undo": { "type": "string" }
+        "undo": { "type": "string" },
+        "idempotency_key": { "type": "string", "minLength": 1, "description": "Identifies the operation, so two results of a retried write can be seen to be the same one." }
       }
     },
     "evidence": {
       "type": "object",
       "required": ["type", "source", "detail"],
       "additionalProperties": false,
+      "if": { "properties": { "type": { "const": "intent" } } },
+      "then": { "properties": { "source": { "required": ["system", "reference"] } } },
       "properties": {
-        "type": { "enum": ["path", "nqe", "config", "state", "collection", "predict", "topology", "policy"] },
+        "type": { "enum": ["path", "nqe", "config", "state", "collection", "predict", "topology", "policy", "intent"] },
         "source": {
           "type": "object",
           "required": ["operation", "snapshot_id"],
           "additionalProperties": true,
           "properties": {
             "operation": { "type": "string", "minLength": 1 },
-            "snapshot_id": { "type": ["string", "null"] }
-          }
+            "snapshot_id": { "type": ["string", "null"] },
+            "system": { "type": "string", "minLength": 1, "description": "The system a read that is not Forward's came from." },
+            "reference": { "type": "string", "minLength": 1, "description": "What that system calls the read. Needs system." }
+          },
+          "dependentRequired": { "reference": ["system"] }
         },
         "detail": { "type": "object" },
         "summary": { "type": "string" }

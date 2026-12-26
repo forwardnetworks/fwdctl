@@ -15,7 +15,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/cliport"
+	"github.com/forwardnetworks/fwdctl/session"
 	"github.com/forwardnetworks/fwdctl/skills"
 )
 
@@ -226,7 +227,7 @@ func dedupeSorted(s []string) []string {
 }
 
 // listExportFiles lists each device's collected files (jobs at a time), keeps those matching re, and returns the devices in name order; a listing that failed is recorded, not dropped.
-func listExportFiles(ctx context.Context, s *fwd.Session, networkID, sid string, names []string, re *regexp.Regexp, jobs int) []devExportDevice {
+func listExportFiles(ctx context.Context, s cliport.Session, networkID, sid string, names []string, re *regexp.Regexp, jobs int) []devExportDevice {
 	devs := make([]devExportDevice, len(names))
 	taken := map[string]bool{"manifest.json": true} // a device folder must never take the manifest's name
 	for i, n := range names {
@@ -243,7 +244,7 @@ func listExportFiles(ctx context.Context, s *fwd.Session, networkID, sid string,
 			files, err := s.DeviceFiles(ctx, networkID, d.Device, sid)
 			if err != nil {
 				d.Status, d.Error = "list_error", err.Error()
-				if fwd.NotFound(err) {
+				if session.NotFound(err) {
 					d.Error = "Forward has no such device in this snapshot"
 				}
 				return
@@ -272,7 +273,7 @@ func listExportFiles(ctx context.Context, s *fwd.Session, networkID, sid string,
 
 // writeExport downloads and writes the planned files (jobs at a time) under root/DEVICE/FILE and records each file's outcome in the plan. It returns the redacted line count, the number of files
 // written and their bytes.
-func writeExport(ctx context.Context, s *fwd.Session, networkID, sid, root string, plan []devExportDevice, redact bool, maxMiB, totalMiB, jobs int) (redacted, written int, bytes int64) {
+func writeExport(ctx context.Context, s cliport.Session, networkID, sid, root string, plan []devExportDevice, redact bool, maxMiB, totalMiB, jobs int) (redacted, written int, bytes int64) {
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, jobs)

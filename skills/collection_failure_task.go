@@ -5,8 +5,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/model"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // failedSubTaskCap bounds how many subtasks of a failed task are read and listed.
@@ -14,9 +15,9 @@ const failedSubTaskCap = 500
 
 // addTaskReason puts whatever the collector task API says about why a task ended badly into detail: the task's note and progress, and the subtasks that did not succeed with their status and note.
 // Nothing here is a log: when the task has no note and no failed subtask note, Forward gave no reason through the API, and the limit says so (a task can fail before it starts, with no start time).
-func addTaskReason(ctx context.Context, s *fwd.Session, t fwd.CollectorTask, detail map[string]any, limits *[]string) {
+func addTaskReason(ctx context.Context, s session.Session, t model.CollectorTask, detail map[string]any, limits *[]string) {
 	reasons := false
-	full, _, err := s.Client.CollectorTasks.GetWithSubTasks(ctx, t.ID, failedSubTaskCap)
+	full, _, err := s.API().CollectorTasks.GetWithSubTasks(ctx, t.ID, failedSubTaskCap)
 	if err != nil {
 		*limits = append(*limits, fmt.Sprintf("the subtasks of task %s could not be read (they need permission to view collector task queues): %v", t.ID, err))
 	} else if full != nil {

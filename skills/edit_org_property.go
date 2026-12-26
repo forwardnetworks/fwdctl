@@ -8,9 +8,10 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
 	"github.com/forwardnetworks/fwdctl/knowledge"
+	"github.com/forwardnetworks/fwdctl/model"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const editOrgPropertyName = "edit-org-property"
@@ -43,15 +44,15 @@ type editOrgPropertyInput struct {
 // organization. A property is an ORGANIZATION-wide setting: it applies to every network and every user. The property names and values come from Forward itself (GET /api/config);
 // what each property is, the values it accepts, who may change it and how dangerous it is come from Forward's source and a reviewed classification. Anything it cannot establish it
 // says, and refuses: unknown is never a pass.
-func editOrgProperty(ctx context.Context, s *fwd.Session, raw json.RawMessage) (result.Result, error) {
+func editOrgProperty(ctx context.Context, s session.Session, raw json.RawMessage) (result.Result, error) {
 	var in editOrgPropertyInput
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return result.Result{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
 	}
 	cx := result.Context{Scope: "account", State: "current"}
 	in.OrgID = strings.TrimSpace(in.OrgID)
-	var cfg fwd.OrgConfig
-	sup, viaSupport := s.SupportOrSelf()
+	var cfg model.OrgConfig
+	sup, viaSupport := s.SupportSession()
 	login := "the main login"
 	if viaSupport {
 		login = "the support login (--support-token-file)"
@@ -103,6 +104,12 @@ func editOrgProperty(ctx context.Context, s *fwd.Session, raw json.RawMessage) (
 	refuse := func(msg string, extra map[string]any) (result.Result, error) {
 		return result.Build(editOrgPropertyName, result.Failed, "Refused, nothing was changed: "+msg, result.Deterministic, cx,
 			result.Options{Mode: mode, Limits: []string{"nothing was sent to Forward"}, Evidence: evd(extra), NextActions: []string{"inspect-environment"}})
+	}
+	// A property named with nothing to write (no value, clear, confirm, apply, or window input: network_id, reprocess_snapshot_id, window_minutes) is a read of that one property, whole value included: the listing clips long values
+	// and points here. A read is not a change, so a property only Forward support may change is read, not refused.
+	reading := in.Value == "" && !in.Clear && !in.Apply && in.Confirm == "" && in.ReprocessSnapshotID == "" && in.NetworkID == "" && in.WindowMinutes == 0
+	if reading {
+		return readOrgProperty(cfg, name, exists, target, in.OrgID, cx)
 	}
 	if !exists {
 		return refuse(fmt.Sprintf("this Forward defines no organization property %q (the list is Forward's own; edit-org-property with no property lists them)", strings.ToUpper(name)), nil)
@@ -237,6 +244,44 @@ func editOrgProperty(ctx context.Context, s *fwd.Session, raw json.RawMessage) (
 		result.Options{Mode: result.ModeApplied, Changes: []result.Change{ch}, Limits: limits, Evidence: evd(facts), NextActions: []string{"inspect-environment", "inspect-snapshots"}})
 }
 
+// readOrgProperty answers a run that names one property and writes nothing: its value, the default, whether the organization overrides it, its risk and who may change it.
+func readOrgProperty(cfg model.OrgConfig, name string, exists bool, target, orgID string, cx result.Context) (result.Result, error) {
+	up := strings.ToUpper(name)
+	if !exists {
+		return result.Build(editOrgPropertyName, result.Failed, fmt.Sprintf("This Forward defines no organization property %q (the list is Forward's own; edit-org-property with no property lists them, match filters it)", up), result.Deterministic, cx,
+			result.Options{Limits: []string{"read only: nothing was sent to change anything"}, NextActions: []string{"inspect-environment"},
+				Evidence: []result.Evidence{result.NewEvidence(result.EvState, "orgConfig", nil, map[string]any{"property": up, "defined": false, "properties_read": len(cfg.Effective), "target": target}, "")}})
+	}
+	info, known := knowledge.OrgPropertyInfo(name)
+	risk, reason, consequence, admin, doc := "unclassified", "this build has no reviewed classification for it: treat it as caution", "", "unknown", ""
+	if known {
+		risk, reason, consequence, admin, doc = info.Risk, info.Reason, info.Consequence, info.Admin, info.Doc
+	}
+	_, overridden := cfg.Configured[name]
+	value, def := cfg.Effective[name], cfg.Global[name]
+	d := map[string]any{"property": up, "value": value, "default": def, "overridden": overridden, "risk": risk, "reason": reason, "who_can_change": whoCanChange(admin), "target": target}
+	if consequence != "" {
+		d["consequence"] = consequence
+	}
+	if doc != "" {
+		d["description"] = doc
+	}
+	if orgID != "" {
+		d["org_id"] = orgID
+	}
+	state := "the default"
+	if overridden {
+		state = "an organization override"
+	}
+	finding := fmt.Sprintf("%s is %s on %s (%s; the default is %s); risk %s; who can change it: %s", up, value, target, state, def, risk, whoCanChange(admin))
+	limits := []string{"read only: nothing was changed; give value (or clear: true) to plan a change", "a property is ORGANIZATION-wide: it applies to every network and every user of the organization"}
+	if !known {
+		limits = append(limits, "this build holds no definition of the property (it may be newer than the table): its kind, allowed values and who may change it were not checked")
+	}
+	return result.Build(editOrgPropertyName, result.OK, finding, result.Deterministic, cx, result.Options{Limits: limits,
+		Evidence: []result.Evidence{result.NewEvidence(result.EvState, "orgConfig", nil, d, finding)}, NextActions: []string{"inspect-environment"}})
+}
+
 func hasKnownUse(uses []string, u string) bool {
 	for _, x := range uses {
 		if x == u {
@@ -251,7 +296,7 @@ func whoCanChange(admin string) string {
 	case "ANYWHERE":
 		return "an organization administrator (SaaS or on-premises) or Forward support"
 	case "ON_PREMISES":
-		return "an organization administrator of an on-premises Forward, or Forward support (not on SaaS)"
+		return "an organization administrator only on an on-premises Forward; on SaaS, Forward support only (a support login acting on the organization by org_id)"
 	case "NONE":
 		return "Forward support only"
 	}
@@ -320,7 +365,7 @@ func isInt(s string) bool {
 }
 
 // listOrgProperties is the read mode: every property Forward reports, with its value, whether the org overrides it, the default, who may change it and how risky it is.
-func listOrgProperties(cfg fwd.OrgConfig, in editOrgPropertyInput, cx result.Context) (result.Result, error) {
+func listOrgProperties(cfg model.OrgConfig, in editOrgPropertyInput, cx result.Context) (result.Result, error) {
 	names := make([]string, 0, len(cfg.Effective))
 	for n := range cfg.Effective {
 		names = append(names, n)

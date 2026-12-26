@@ -8,6 +8,7 @@ metadata:
   summary: "add or remove link overrides"
   maturity: "2"
   class: write
+  placement: "model_ok"
   effect: "network"
   secrets: "false"
   reversible: "false"

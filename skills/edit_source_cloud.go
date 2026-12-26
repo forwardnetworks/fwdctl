@@ -7,10 +7,11 @@ import (
 	"sort"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/model"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // cloudDefinitionFields are the definition fields each cloud_account action uses. A field outside its action's list is refused by name: decoding into one shared struct
@@ -48,12 +49,12 @@ func refuseUnusedCloudFields(raw json.RawMessage, action string) error {
 		ErrInvalidInput, action, strings.Join(extra, ", "), strings.Join(cloudDefinitionFields[action], ", "))
 }
 
-func planCloudAccount(ctx context.Context, s *fwd.Session, in editSourceInput) (*networkPlan, error) {
-	cur, _, err := s.Client.CloudAccounts.List(ctx, in.NetworkID)
+func planCloudAccount(ctx context.Context, s session.Session, in editSourceInput) (*networkPlan, error) {
+	cur, _, err := s.API().CloudAccounts.List(ctx, in.NetworkID)
 	if err != nil {
 		return nil, err
 	}
-	find := func(name string) *forward.CloudAccount {
+	find := func(name string) *domain.CloudAccount {
 		for i := range cur {
 			if cur[i].Name == name {
 				return &cur[i]
@@ -85,8 +86,8 @@ func planCloudAccount(ctx context.Context, s *fwd.Session, in editSourceInput) (
 	}
 	fields := "type (AWS, AZURE, GCP, ...), name, collect, proxyServerId, regions, username (an AWS access key id), clientId, clientEmail, privateKeyId, tenant, environment, subscriptionIds, concurrency, accounts_enabled and c2s_accounts (update only)"
 	// the credential half: the secret names each provider needs, read from the secret file
-	credentialOf := func(secs map[string]fwd.Secret) forward.CloudAccountCredentialRequest {
-		return forward.CloudAccountCredentialRequest{Type: strings.ToUpper(def.Type), Username: def.Username, Password: secs["password"].Reveal(), ClientID: def.ClientID, Tenant: def.Tenant,
+	credentialOf := func(secs map[string]model.Secret) domain.CloudAccountCredentialRequest {
+		return domain.CloudAccountCredentialRequest{Type: strings.ToUpper(def.Type), Username: def.Username, Password: secs["password"].Reveal(), ClientID: def.ClientID, Tenant: def.Tenant,
 			ClientEmail: def.ClientEmail, PrivateKeyID: def.PrivateKeyID, PrivateKey: secs["privateKey"].Reveal(), APIKey: secs["apiKey"].Reveal()}
 	}
 	secretNames := []string{"password", "privateKey", "apiKey"}
@@ -102,17 +103,17 @@ func planCloudAccount(ctx context.Context, s *fwd.Session, in editSourceInput) (
 		if a == nil {
 			return nil, nil
 		}
-		before, _ := fwd.Generic(a)
-		fwd.RedactSecrets(before) // the account as read back carries assume-role external ids
+		before, _ := model.Generic(a)
+		model.RedactSecrets(before) // the account as read back carries assume-role external ids
 		return &networkPlan{target: fmt.Sprintf("delete cloud account %q from network %s", in.Name, in.NetworkID), action: "delete_cloud_account", before: before, after: nil, reversible: false, confirm: in.Name,
 			undo:   "none: the stored keys are gone; create the account again with its credentials",
 			limits: []string{"its VPCs and instances disappear from the next snapshot; past snapshots keep them"},
 			do: func(ctx context.Context) error {
-				_, err := s.Client.CloudAccounts.Delete(ctx, in.NetworkID, in.Name)
+				_, err := s.API().CloudAccounts.Delete(ctx, in.NetworkID, in.Name)
 				return err
 			},
 			verify: func(ctx context.Context) (bool, any, error) {
-				l, _, e := s.Client.CloudAccounts.List(ctx, in.NetworkID)
+				l, _, e := s.API().CloudAccounts.List(ctx, in.NetworkID)
 				for _, x := range l {
 					if x.Name == in.Name {
 						return false, nil, e
@@ -130,7 +131,7 @@ func planCloudAccount(ctx context.Context, s *fwd.Session, in editSourceInput) (
 		return &networkPlan{target: fmt.Sprintf("test the connection of cloud account %q on network %s", in.Name, in.NetworkID), action: "test_cloud_account", before: nil, after: "Forward records the result per region", reversible: true, undo: "none needed: a test changes only the recorded test result",
 			limits: []string{"the test calls the cloud provider from the collector; read the result with inspect-collection view config"},
 			do: func(ctx context.Context) error {
-				_, err := s.Client.CloudAccounts.Test(ctx, in.NetworkID, in.Name)
+				_, err := s.API().CloudAccounts.Test(ctx, in.NetworkID, in.Name)
 				return err
 			}}, nil
 	case "update":
@@ -166,7 +167,7 @@ func planCloudAccount(ctx context.Context, s *fwd.Session, in editSourceInput) (
 		if def.Collect == nil && len(def.AccountsEnabled) == 0 && def.C2SAccounts == nil {
 			return nil, fmt.Errorf("%w: update needs definition.collect (true or false), definition.accounts_enabled (an account id mapped to true or false) or, for a C2S Access Portal setup, definition.c2s_accounts", ErrInvalidInput)
 		}
-		infos := append([]forward.AWSAssumeRoleInfo(nil), a.AssumeRoleInfos...)
+		infos := append([]domain.AWSAssumeRoleInfo(nil), a.AssumeRoleInfos...)
 		index := map[string]int{}
 		for i, x := range infos {
 			index[x.AccountID] = i
@@ -186,20 +187,20 @@ func planCloudAccount(ctx context.Context, s *fwd.Session, in editSourceInput) (
 			beforeAcc[id], afterAcc[id] = infos[i].Enabled, on
 			infos[i].Enabled = on
 		}
-		var wantC2S []forward.AWSC2SAccountInfo
+		var wantC2S []domain.AWSC2SAccountInfo
 		if def.C2SAccounts != nil {
-			wantC2S = make([]forward.AWSC2SAccountInfo, 0, len(*def.C2SAccounts))
+			wantC2S = make([]domain.AWSC2SAccountInfo, 0, len(*def.C2SAccounts))
 			for _, x := range *def.C2SAccounts {
 				if x.AccountID == "" || x.Role == "" {
 					return nil, fmt.Errorf("%w: each c2s_accounts entry needs account_id and role", ErrInvalidInput)
 				}
-				wantC2S = append(wantC2S, forward.AWSC2SAccountInfo{AccountID: x.AccountID, AccountRole: x.Role})
+				wantC2S = append(wantC2S, domain.AWSC2SAccountInfo{AccountID: x.AccountID, AccountRole: x.Role})
 			}
 		}
 		if def.C2SAccounts != nil && len(wantC2S) == 0 {
 			return nil, fmt.Errorf("%w: c2s_accounts is empty. For a C2S Access Portal setup Forward's collection step requires at least one account and rejects an empty list before it asks the portal, so the AWS snapshot would come back incomplete (read in Forward's source, not run live). The setup test and discovery treat an empty list as no filter, which is why an empty list can look fine in the UI. List the accounts to collect", ErrInvalidInput)
 		}
-		c2sView := func(l []forward.AWSC2SAccountInfo) []map[string]any {
+		c2sView := func(l []domain.AWSC2SAccountInfo) []map[string]any {
 			out := make([]map[string]any, 0, len(l))
 			for _, x := range l {
 				out = append(out, map[string]any{"account_id": x.AccountID, "role": x.AccountRole})
@@ -217,7 +218,7 @@ func planCloudAccount(ctx context.Context, s *fwd.Session, in editSourceInput) (
 		if def.C2SAccounts != nil {
 			before["c2s_accounts"], after["c2s_accounts"] = c2sView(a.AWSC2SAccountInfos), c2sView(wantC2S)
 		}
-		patch := forward.CloudAccountPatch{Type: a.Type, Collect: def.Collect}
+		patch := domain.CloudAccountPatch{Type: a.Type, Collect: def.Collect}
 		if len(def.AccountsEnabled) > 0 {
 			patch.AssumeRoleInfos = &infos
 		}
@@ -250,11 +251,11 @@ func planCloudAccount(ctx context.Context, s *fwd.Session, in editSourceInput) (
 			undo:   "run update again with the before values (accounts_enabled, c2s_accounts and collect as shown in before)",
 			limits: limits,
 			do: func(ctx context.Context) error {
-				_, _, err := s.Client.CloudAccounts.Patch(ctx, in.NetworkID, in.Name, patch)
+				_, _, err := s.API().CloudAccounts.Patch(ctx, in.NetworkID, in.Name, patch)
 				return err
 			},
 			verify: func(ctx context.Context) (bool, any, error) {
-				l, _, e := s.Client.CloudAccounts.List(ctx, in.NetworkID)
+				l, _, e := s.API().CloudAccounts.List(ctx, in.NetworkID)
 				for _, x := range l {
 					if x.Name != in.Name {
 						continue
@@ -330,12 +331,12 @@ func planCloudAccount(ctx context.Context, s *fwd.Session, in editSourceInput) (
 				collect = *def.Collect
 			}
 			if in.Apply {
-				secs, err := sourceSecrets(in, secretNames...)
+				secs, err := sourceSecrets(s, in, secretNames...)
 				if err != nil {
 					return nil, err
 				}
 				cred := credentialOf(secs)
-				req := forward.CloudAccountRequest{Type: kind, Name: def.Name, Collect: collect, ProxyServerID: def.ProxyServerID, Regions: def.Regions, Username: cred.Username, Password: cred.Password,
+				req := domain.CloudAccountRequest{Type: kind, Name: def.Name, Collect: collect, ProxyServerID: def.ProxyServerID, Regions: def.Regions, Username: cred.Username, Password: cred.Password,
 					ClientID: def.ClientID, Tenant: def.Tenant, Environment: def.Environment, SubscriptionIDs: def.SubscriptionIDs, Concurrency: def.Concurrency}
 				if kind == "GCP" {
 					req.Extra = map[string]any{"clientEmail": cred.ClientEmail, "privateKeyId": cred.PrivateKeyID, "privateKey": cred.PrivateKey}
@@ -343,11 +344,11 @@ func planCloudAccount(ctx context.Context, s *fwd.Session, in editSourceInput) (
 					req.Extra = map[string]any{"apiKey": cred.APIKey}
 				}
 				plan.do = func(ctx context.Context) error {
-					_, _, err := s.Client.CloudAccounts.Create(ctx, in.NetworkID, req)
+					_, _, err := s.API().CloudAccounts.Create(ctx, in.NetworkID, req)
 					return err
 				}
 				plan.verify = func(ctx context.Context) (bool, any, error) {
-					l, _, e := s.Client.CloudAccounts.List(ctx, in.NetworkID)
+					l, _, e := s.API().CloudAccounts.List(ctx, in.NetworkID)
 					for _, x := range l {
 						if x.Name == def.Name {
 							return true, nil, e
@@ -359,23 +360,23 @@ func planCloudAccount(ctx context.Context, s *fwd.Session, in editSourceInput) (
 			return plan, nil
 		}
 		if in.Apply {
-			secs, err := sourceSecrets(in, secretNames...)
+			secs, err := sourceSecrets(s, in, secretNames...)
 			if err != nil {
 				return nil, err
 			}
 			cred := credentialOf(secs)
 			plan.do = func(ctx context.Context) error {
-				_, err := s.Client.CloudAccounts.UpdateCredential(ctx, in.NetworkID, name, cred)
+				_, err := s.API().CloudAccounts.UpdateCredential(ctx, in.NetworkID, name, cred)
 				return err
 			}
 		}
 		return plan, nil
 	}
-	return nil, fmt.Errorf("%w: object cloud_account takes action create, update, rotate, test or delete", ErrInvalidInput)
+	return nil, refuseAction(in.Object)
 }
 
 // planRapid7 creates or updates a Rapid7 vulnerability source of the network. Its login is a credential that already exists (credential_id), so no secret is read here.
-func planRapid7(ctx context.Context, s *fwd.Session, in editSourceInput) (*networkPlan, error) {
+func planRapid7(ctx context.Context, s session.Session, in editSourceInput) (*networkPlan, error) {
 	if err := noSecretInputs(in); err != nil {
 		return nil, err
 	}
@@ -392,18 +393,18 @@ func planRapid7(ctx context.Context, s *fwd.Session, in editSourceInput) (*netwo
 			return nil, err
 		}
 	}
-	cur, _, err := s.Client.Integrations.ListRapid7(ctx, in.NetworkID)
+	cur, _, err := s.API().Integrations.ListRapid7(ctx, in.NetworkID)
 	if err != nil {
 		return nil, err
 	}
-	req := forward.Rapid7SourceRequest{Name: def.Name, BaseURL: def.BaseURL, DisableSSLValidation: def.DisableSSLValidation, CredentialID: forward.Identifier(def.CredentialID),
+	req := domain.Rapid7SourceRequest{Name: def.Name, BaseURL: def.BaseURL, DisableSSLValidation: def.DisableSSLValidation, CredentialID: domain.Identifier(def.CredentialID),
 		CollectionDisabled: def.CollectionDisabled, ReportNames: def.ReportNames}
 	shown := func(name string) func(context.Context) (bool, any, error) {
 		return func(ctx context.Context) (bool, any, error) {
-			l, _, e := s.Client.Integrations.ListRapid7(ctx, in.NetworkID)
+			l, _, e := s.API().Integrations.ListRapid7(ctx, in.NetworkID)
 			for _, x := range l {
 				if x.Name == name {
-					g, _ := fwd.Generic(x)
+					g, _ := model.Generic(x)
 					return x.BaseURL == def.BaseURL && x.CollectionDisabled == def.CollectionDisabled, g, e
 				}
 			}
@@ -424,7 +425,7 @@ func planRapid7(ctx context.Context, s *fwd.Session, in editSourceInput) (*netwo
 			undo:   "none through the API: there is no Rapid7 source delete (disable it with update and collectionDisabled)",
 			limits: []string{"this does not test that Rapid7 accepts the credential"},
 			do: func(ctx context.Context) error {
-				_, _, err := s.Client.Integrations.CreateRapid7(ctx, in.NetworkID, req)
+				_, _, err := s.API().Integrations.CreateRapid7(ctx, in.NetworkID, req)
 				return err
 			},
 			verify: shown(def.Name)}, nil
@@ -440,11 +441,11 @@ func planRapid7(ctx context.Context, s *fwd.Session, in editSourceInput) (*netwo
 			if def.BaseURL == "" || def.CredentialID == "" {
 				return nil, fmt.Errorf("%w: update REPLACES the source: restate baseUrl and credentialId", ErrInvalidInput)
 			}
-			before, _ := fwd.Generic(x)
+			before, _ := model.Generic(x)
 			return &networkPlan{target: fmt.Sprintf("update Rapid7 source %q on network %s", x.Name, in.NetworkID), action: "update_rapid7_source", before: before, after: req, reversible: true,
 				undo: "update again with the before values",
 				do: func(ctx context.Context) error {
-					_, _, err := s.Client.Integrations.UpdateRapid7(ctx, in.NetworkID, in.Name, req)
+					_, _, err := s.API().Integrations.UpdateRapid7(ctx, in.NetworkID, in.Name, req)
 					return err
 				},
 				verify: shown(req.Name)}, nil
@@ -455,15 +456,15 @@ func planRapid7(ctx context.Context, s *fwd.Session, in editSourceInput) (*netwo
 			if x.Name != in.Name {
 				continue
 			}
-			before, _ := fwd.Generic(x)
+			before, _ := model.Generic(x)
 			return &networkPlan{target: fmt.Sprintf("delete Rapid7 source %q from network %s", x.Name, in.NetworkID), action: "delete_rapid7_source", before: before, reversible: false, confirm: x.Name,
 				undo: "none: create it again from the before values (the credential it used is not deleted)",
 				do: func(ctx context.Context) error {
-					_, err := s.Client.Integrations.DeleteRapid7(ctx, in.NetworkID, x.Name)
+					_, err := s.API().Integrations.DeleteRapid7(ctx, in.NetworkID, x.Name)
 					return err
 				},
 				verify: func(ctx context.Context) (bool, any, error) {
-					l, _, e := s.Client.Integrations.ListRapid7(ctx, in.NetworkID)
+					l, _, e := s.API().Integrations.ListRapid7(ctx, in.NetworkID)
 					for _, y := range l {
 						if y.Name == x.Name {
 							return false, y, e
@@ -474,5 +475,5 @@ func planRapid7(ctx context.Context, s *fwd.Session, in editSourceInput) (*netwo
 		}
 		return nil, nil
 	}
-	return nil, fmt.Errorf("%w: object rapid7_source takes action create, update or delete (name is the source to update or delete)", ErrInvalidInput)
+	return nil, refuseAction(in.Object)
 }

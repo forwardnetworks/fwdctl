@@ -7,10 +7,10 @@ import (
 	"sort"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // sdwanVendors are the connection-type vendors Forward's UI treats as SD-WAN controllers (a CONTROLLER_MANAGED type of one of these, and the
@@ -23,7 +23,7 @@ var sdwanVendors = map[string]bool{
 // inspectCollectionMigration reproduces the UI's "N devices need to be migrated" count: devices collected as classic devices whose
 // effective type (the configured type, else the one the last connectivity test discovered) belongs to a controller-managed ACI or SD-WAN
 // type. A device on a cisco_ios_xe type counts only when its test reported a controller (a managed edge); a standalone IOS-XE router is not a candidate.
-func inspectCollectionMigration(ctx context.Context, s *fwd.Session, raw json.RawMessage) (result.Result, error) {
+func inspectCollectionMigration(ctx context.Context, s session.Session, raw json.RawMessage) (result.Result, error) {
 	var in struct {
 		NetworkID string `json:"network_id"`
 		Limit     int    `json:"limit"`
@@ -78,9 +78,9 @@ func inspectCollectionMigration(ctx context.Context, s *fwd.Session, raw json.Ra
 			}
 		}
 	}
-	classicByName := map[string]forward.ClassicDevice{}
+	classicByName := map[string]domain.ClassicDevice{}
 	classicErr := ""
-	if cl, _, cerr := s.Client.ClassicDevices.List(ctx, in.NetworkID); cerr != nil {
+	if cl, _, cerr := s.API().ClassicDevices.List(ctx, in.NetworkID); cerr != nil {
 		classicErr = cerr.Error()
 	} else {
 		for _, c := range cl {
@@ -159,7 +159,7 @@ func inspectCollectionMigration(ctx context.Context, s *fwd.Session, raw json.Ra
 		"by_category": byCat, "by_effective_type": byType, "controllers": shown, "devices": devShown, "edge_coverage": coverage, "migration_plan": migrationPlan(devRows, vendorOf), "devices_counted": counted, "devices_read": len(statuses), "devices_without_test_result": noTest,
 	}
 	if counted > 0 {
-		if creds, _, cerr := s.Client.Credentials.ListCLI(ctx, in.NetworkID); cerr != nil {
+		if creds, _, cerr := s.API().Credentials.ListCLI(ctx, in.NetworkID); cerr != nil {
 			limits = append(limits, fmt.Sprintf("the CLI logins could not be read (%v), so no credential candidates are listed", cerr))
 		} else {
 			vendorTokens := map[string]bool{}
@@ -205,7 +205,7 @@ func inspectCollectionMigration(ctx context.Context, s *fwd.Session, raw json.Ra
 }
 
 // migrationDeviceRow is one counted device with what a migrate needs from its classic record: host, the CLI login, jump server and collector it uses now.
-func migrationDeviceRow(d forward.SourceTestStatus, eff, cat string, c forward.ClassicDevice) map[string]any {
+func migrationDeviceRow(d domain.SourceTestStatus, eff, cat string, c domain.ClassicDevice) map[string]any {
 	ctls := make([]map[string]any, 0, len(d.ControllerInfos))
 	for _, ci := range d.ControllerInfos {
 		ctls = append(ctls, map[string]any{"name": ci.Name, "address": ci.IPAddress})
@@ -248,7 +248,7 @@ func migrationControllerKind(cat string, vendors map[string]bool) string {
 // migrationControllers groups the counted devices by the controller their connectivity test reported, and for each says what kind it is, which devices point at it, whether a classic record has that address
 // (a controller record already carrying a login and jump server), and a ready migrate input for a pilot. Devices whose test reported no controller (Versa edges) are linked to the network's one controller
 // record of their category, when there is exactly one, and the entry says that is how they were linked.
-func migrationControllers(rows []map[string]any, vendorOf map[string]string, controllerTypes map[string]bool, category map[string]string, classicByName map[string]forward.ClassicDevice, pilot int) []map[string]any {
+func migrationControllers(rows []map[string]any, vendorOf map[string]string, controllerTypes map[string]bool, category map[string]string, classicByName map[string]domain.ClassicDevice, pilot int) []map[string]any {
 	type key struct{ name, address string }
 	order := []key{}
 	group := map[key][]map[string]any{}
@@ -277,7 +277,7 @@ func migrationControllers(rows []map[string]any, vendorOf map[string]string, con
 		byCat[fmt.Sprint(r["category"])] = append(byCat[fmt.Sprint(r["category"])], r)
 	}
 	for cat, devs := range byCat {
-		var recs []forward.ClassicDevice
+		var recs []domain.ClassicDevice
 		for _, c := range classicByName {
 			if controllerTypes[c.Type] && category[c.Type] == cat {
 				recs = append(recs, c)
@@ -320,7 +320,7 @@ func migrationControllers(rows []map[string]any, vendorOf map[string]string, con
 		entry := map[string]any{"name": nilIfEmpty(k.name), "address": nilIfEmpty(k.address), "devices": len(devs), "controller_kind": migrationControllerKind(cat, vendors), "found_by": foundBy}
 		shown, _ := result.CapRow(names, 15)
 		entry["device_names"] = shown
-		var rec *forward.ClassicDevice
+		var rec *domain.ClassicDevice
 		for _, c := range classicByName {
 			c := c
 			if k.address != "" && c.Host == k.address {
@@ -422,7 +422,7 @@ var migrationOptionKeys = []string{"note", "collect", "enableSnmpCollection", "c
 	"highCpuUsage", "highMemoryUsage", "highInputUtilization", "highOutputUtilization", "mediumCpuUsage", "mediumMemoryUsage", "mediumInputUtilization", "mediumOutputUtilization"}
 
 // classicOptions reads those options off a classic record's wire object (Raw), so a value the SDK does not type is still restated.
-func classicOptions(c forward.ClassicDevice) map[string]any {
+func classicOptions(c domain.ClassicDevice) map[string]any {
 	out := map[string]any{}
 	for _, k := range migrationOptionKeys {
 		raw, ok := c.Raw[k]

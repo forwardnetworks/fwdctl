@@ -6,8 +6,9 @@ import (
 	"sort"
 	"time"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/modelport"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // invLifecycleRows reads each device's OS support dates (platform.osSupport, Forward's lifecycle data). A device Forward has no record for has no dates.
@@ -25,8 +26,8 @@ const maxEndedShown = 25
 
 // inventoryLifecycle is kind lifecycle: how many devices run an OS whose support has ended, ends within 12 months, runs later, or has no lifecycle record, by vendor and OS, and which devices are past
 // their last support date. "No record" is its own count: Forward not knowing a date is not the same as supported.
-func inventoryLifecycle(ctx context.Context, s *fwd.Session, in inventoryInput, cx result.Context, limits []string, now time.Time) (result.Result, error) {
-	rows, nqeTotal, truncated, err := s.RunNQEAll(ctx, in.NetworkID, fwd.SnapshotID(cx), invLifecycleRows, 50000)
+func inventoryLifecycle(ctx context.Context, s session.Session, in inventoryInput, cx result.Context, limits []string, now time.Time) (result.Result, error) {
+	rows, nqeTotal, truncated, err := s.RunNQEAll(ctx, in.NetworkID, modelport.SnapshotID(cx), invLifecycleRows, 50000)
 	if err != nil {
 		return result.Result{}, err
 	}

@@ -6,16 +6,8 @@ import (
 	"sort"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/ports"
 )
-
-// OrgQuery is a query of the organization's NQE library as committed at its head.
-type OrgQuery struct {
-	Path     string
-	Source   string
-	QueryID  string
-	CommitID string // the library commit the source was read at
-}
 
 // OrgQuery reads one committed query by path, or nil when the library has none there.
 func (s *Session) OrgQuery(ctx context.Context, path string) (*OrgQuery, error) {
@@ -59,7 +51,7 @@ func (s *Session) SaveOrgQuery(ctx context.Context, path, source, title, body st
 	if err := s.StageOrgQuery(ctx, path, source); err != nil {
 		return errors.Join(err, s.discardAfter(ctx, path))
 	}
-	if _, err := s.Client.NQERepository.Commit(ctx, forward.NQECommitRequest{Paths: []string{path}, Message: &forward.NQECommitMessage{Title: title, Body: body}}); err != nil {
+	if _, err := s.Client.NQERepository.Commit(ctx, ports.NQECommitRequest{Paths: []string{path}, Message: &ports.NQECommitMessage{Title: title, Body: body}}); err != nil {
 		return errors.Join(err, s.discardAfter(ctx, path))
 	}
 	return nil
@@ -83,19 +75,19 @@ func (s *Session) DeleteOrgQuery(ctx context.Context, path, title, body string) 
 	if _, err := s.Client.NQERepository.DeleteQuery(ctx, path); err != nil {
 		return err
 	}
-	if _, err := s.Client.NQERepository.Commit(ctx, forward.NQECommitRequest{Paths: []string{path}, Message: &forward.NQECommitMessage{Title: title, Body: body}}); err != nil {
+	if _, err := s.Client.NQERepository.Commit(ctx, ports.NQECommitRequest{Paths: []string{path}, Message: &ports.NQECommitMessage{Title: title, Body: body}}); err != nil {
 		return errors.Join(err, s.discardAfter(ctx, path))
 	}
 	return nil
 }
 
 // OrgQueryByID reads a committed organization query's source by its stable id ("Q_..."), or nil when there is none.
-func (s *Session) OrgQueryByID(ctx context.Context, queryID string) (*forward.NQEQuerySourceAtCommit, error) {
+func (s *Session) OrgQueryByID(ctx context.Context, queryID string) (*ports.NQEQuerySourceAtCommit, error) {
 	return s.OrgQueryByIDAt(ctx, queryID, "")
 }
 
 // OrgQueryByIDAt reads a saved query's source at a library commit (empty: the head).
-func (s *Session) OrgQueryByIDAt(ctx context.Context, queryID, commitID string) (*forward.NQEQuerySourceAtCommit, error) {
+func (s *Session) OrgQueryByIDAt(ctx context.Context, queryID, commitID string) (*ports.NQEQuerySourceAtCommit, error) {
 	if commitID == "" {
 		head, _, err := s.Client.NQERepository.Head(ctx)
 		if err != nil {
@@ -163,7 +155,7 @@ func (s *Session) SaveOrgQueryInNewDirectories(ctx context.Context, dirs []strin
 	}
 	// Forward refuses a commit that names a directory ("Only query edits or deletions can be included in a commit"): the directories added above are
 	// part of the workspace and become committed with the query that sits in them.
-	if _, err := s.Client.NQERepository.Commit(ctx, forward.NQECommitRequest{Paths: []string{path}, Message: &forward.NQECommitMessage{Title: title, Body: body}}); err != nil {
+	if _, err := s.Client.NQERepository.Commit(ctx, ports.NQECommitRequest{Paths: []string{path}, Message: &ports.NQECommitMessage{Title: title, Body: body}}); err != nil {
 		return cleanup(err, added, true)
 	}
 	return nil
@@ -217,7 +209,7 @@ func (s *Session) StageOrgQuery(ctx context.Context, path, source string) error 
 		if qid == "" || q.LastCommitID == "" {
 			return errors.New("Forward's listing gave no query id or last commit for " + path + ", so an edit cannot be based on it")
 		}
-		_, err = s.Client.NQERepository.EditQuery(ctx, path, source, forward.NQEDraftBasis{QueryID: qid, CommitID: string(q.LastCommitID)})
+		_, err = s.Client.NQERepository.EditQuery(ctx, path, source, ports.NQEDraftBasis{QueryID: qid, CommitID: string(q.LastCommitID)})
 		return err
 	}
 	_, err = s.Client.NQERepository.AddQuery(ctx, path, source)
@@ -231,13 +223,6 @@ func (s *Session) DiscardOrgDrafts(ctx context.Context, paths []string) error {
 	}
 	_, err := s.Client.NQERepository.DiscardChanges(ctx, paths)
 	return err
-}
-
-// DraftConflict is one uncommitted draft of the caller's at a path a call would stage: its path and the draft's type (QUERY_EDIT, QUERY_ADD, QUERY_DELETE, a directory
-// change, ...), so a caller can act on them without parsing a sentence (a path can contain a comma).
-type DraftConflict struct {
-	Path string `json:"path"`
-	Type string `json:"draft_type"`
 }
 
 // DraftConflicts lists the caller's own uncommitted drafts at paths, one entry per path a draft touches (a move touches two), sorted by path then type. A draft is matched by its own path, by its directory and
@@ -276,7 +261,7 @@ func (s *Session) DraftConflicts(ctx context.Context, paths []string) ([]DraftCo
 // draftTouches says whether a draft concerns the query or directory at path. An edit or delete carries no path of its own, only its basis (the committed path) and, when it moves or renames
 // the query, a directory and a name: the SDK builds the path after the edit from those (a directory without its trailing slash included), where concatenating them would give "/Libq".
 // A permission draft names only a Directory. The shape of a moved or renamed edit comes from Forward's source (ChangeInfo.QueryEdit) and has not been read from a live response.
-func draftTouches(d forward.NQEDraftChange, path string) bool {
+func draftTouches(d ports.NQEDraftChange, path string) bool {
 	return d.Touches(path) || (d.Basis == nil && d.Path == "" && d.Directory == path)
 }
 
@@ -295,7 +280,7 @@ func (s *Session) DraftsAt(ctx context.Context, paths []string) ([]string, error
 
 // CommitOrgPaths commits every staged change at paths as ONE commit and returns the new head commit id (the commit call returns none, so it is read back).
 func (s *Session) CommitOrgPaths(ctx context.Context, paths []string, title, body string) (string, error) {
-	if _, err := s.Client.NQERepository.Commit(ctx, forward.NQECommitRequest{Paths: paths, Message: &forward.NQECommitMessage{Title: title, Body: body}}); err != nil {
+	if _, err := s.Client.NQERepository.Commit(ctx, ports.NQECommitRequest{Paths: paths, Message: &ports.NQECommitMessage{Title: title, Body: body}}); err != nil {
 		return "", err
 	}
 	return s.NQEHead(ctx)
@@ -303,7 +288,7 @@ func (s *Session) CommitOrgPaths(ctx context.Context, paths []string, title, bod
 
 // NQECommitDryRun types the staged changes at paths against the library (and a snapshot's data model when snapshotID is set), including the queries that
 // import them. It commits nothing, but it reads what is staged.
-func (s *Session) NQECommitDryRun(ctx context.Context, paths []string, snapshotID string) (*forward.NQECommitDryRun, error) {
+func (s *Session) NQECommitDryRun(ctx context.Context, paths []string, snapshotID string) (*ports.NQECommitDryRun, error) {
 	d, _, err := s.Client.NQERepository.CommitDryRun(ctx, paths, snapshotID)
 	return d, err
 }
@@ -355,19 +340,6 @@ func (s *Session) OrgQuerySourceByID(ctx context.Context, commitID, queryID stri
 	return q.SourceCode, true, nil
 }
 
-// OrgCommitInfo says what a library commit last changed and who made it. Forward has no org-wide commit list: this is read from the head listing (each query's
-// last changing commit) and the history of one of those queries.
-type OrgCommitInfo struct {
-	CommitID    string
-	Paths       []string // queries whose last changing commit is this one (a later commit may have changed others)
-	Author      string
-	AuthorEmail string
-	CommittedAt string
-	Title       string
-	Body        string
-	HistoryRead bool // false when no history entry for the commit could be read
-}
-
 // OrgCommitChanges reads what a library commit last changed. commitID "" or "head" is the head commit.
 func (s *Session) OrgCommitChanges(ctx context.Context, commitID string) (*OrgCommitInfo, error) {
 	if commitID == "" || commitID == "head" {
@@ -406,12 +378,6 @@ func (s *Session) OrgCommitChanges(ctx context.Context, commitID string) (*OrgCo
 		}
 	}
 	return info, nil
-}
-
-// OrgDraft is the caller's uncommitted change at one path.
-type OrgDraft struct {
-	Type   string // QUERY_ADD | QUERY_EDIT | QUERY_DELETE
-	Source string // the draft's source, when Forward returns one
 }
 
 // DraftAt reads the caller's own uncommitted change at exactly path, or nil when there is none.

@@ -7,13 +7,13 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // changeSetBulkDelete is edit-change-set bulk_delete: delete several change sets of one network at once. Irreversible, so apply needs confirm equal to how many are named. A dry run reads
 // each one and lists names the network does not have.
-func changeSetBulkDelete(ctx context.Context, s *fwd.Session, in draftChangeSetInput) (result.Result, error) {
+func changeSetBulkDelete(ctx context.Context, s session.Session, in draftChangeSetInput) (result.Result, error) {
 	cx := result.Context{NetworkID: in.NetworkID, State: "current"}
 	if len(in.Devices) > 0 || len(in.BGP) > 0 || len(in.Firewall) > 0 || in.Run || in.SnapshotID != "" || in.ChangeSetID != "" || in.Lifecycle != nil || in.DirectoryOp != nil {
 		return result.Result{}, fmt.Errorf("%w: bulk_delete does not combine with a change set, lifecycle, directory_op, devices, bgp_advertisements, firewall_rules, snapshot_id or run", ErrInvalidInput)
@@ -64,7 +64,7 @@ func changeSetBulkDelete(ctx context.Context, s *fwd.Session, in draftChangeSetI
 		return result.Build(draftChangeSetName, result.Failed, fmt.Sprintf("Refused, nothing was changed: deleting %d change sets needs confirm=%q", len(found), confirmWith), result.Deterministic, cx,
 			result.Options{Mode: result.ModeApplied, Limits: limits, Evidence: []result.Evidence{result.NewEvidence(result.EvPredict, "changeSetBulkDelete", nil, map[string]any{"mode": result.ModeApplied, "changed": false}, "")}})
 	}
-	if _, err := s.Client.Predict.DeleteChangeSets(ctx, in.NetworkID, found); err != nil {
+	if _, err := s.API().Predict.DeleteChangeSets(ctx, in.NetworkID, found); err != nil {
 		return result.Result{}, fmt.Errorf("deleting %d change sets failed, some may be gone: %w", len(found), err)
 	}
 	ch.Applied = true

@@ -99,10 +99,32 @@ func TestDraftChangeSetLeavesAnExistingNameAloneAndRefusesBadInput(t *testing.T)
 		t.Errorf("collision evidence: %s", b)
 	}
 	for _, in := range []string{`{"network_id":"n1","name":"x"}`, `{"network_id":"n1","devices":[{"device":"r1","commands":"x"}]}`,
-		dcIn + `,"run":true}`, `{"network_id":"n1","name":"x","bgp_advertisements":[{"device":"r1","prefix":"1.1.1.0/24"}]}`} {
+		`{"network_id":"n1","name":"x","bgp_advertisements":[{"device":"r1","prefix":"1.1.1.0/24"}]}`} {
 		if _, _, err := runSkill(t, "edit-change-set", dcRoutes(map[string]any{}), in); err == nil {
 			t.Errorf("must refuse %s", in)
 		}
+	}
+}
+
+// A plan is made with the input that will be applied, so run is accepted without apply, and the plan says a prediction would start.
+func TestDraftChangeSetPlansARunWithoutStartingIt(t *testing.T) {
+	r, srv := mustRun(t, "edit-change-set", dcRoutes(map[string]any{}), dcIn+`,"run":true}`)
+	if r.Status != result.OK || r.Mode != result.ModeDryRun || writes(srv) != 0 {
+		t.Fatalf("%s %s writes=%d", r.Status, r.Mode, writes(srv))
+	}
+	if !strings.Contains(r.Finding, "start a prediction") || !strings.Contains(jsonOf(r), `"run_prediction":true`) {
+		t.Errorf("the plan says what run adds: %s", jsonOf(r))
+	}
+	// the person who approves the plan sees the part that cannot be undone
+	if n := len(r.Changes); n != 2 || r.Changes[1].Action != "run_prediction" || r.Changes[1].Reversible || r.Changes[1].Applied {
+		t.Errorf("the prediction is a planned change that cannot be undone: %+v", r.Changes)
+	}
+	if stays := "the predicted snapshot stays"; !strings.Contains(strings.Join(r.Limits, " "), stays) {
+		t.Errorf("the plan says that %s: %v", stays, r.Limits)
+	}
+	r, _ = mustRun(t, "edit-change-set", dcRoutes(map[string]any{}), dcIn+`}`)
+	if strings.Contains(r.Finding, "start a prediction") || len(r.Changes) != 1 || strings.Contains(strings.Join(r.Limits, " "), "the predicted snapshot stays") {
+		t.Errorf("no run was asked for: %s", jsonOf(r))
 	}
 }
 
@@ -116,7 +138,7 @@ func TestDraftChangeSetStagesFirewallRulesAndReadsTheRuleDiffBack(t *testing.T) 
 			added = string(b)
 			return 204, nil
 		},
-		"GET /api/networks/n1/change-sets/cs1/devices/fw1/security-rules-diff": fwdtest.Const(200, map[string]any{"rulebases": []any{}, "entries": []any{map[string]any{"diffType": "ADDED"}}}),
+		"GET /api/networks/n1/change-sets/cs1/devices/fw1/security-rules-diff": fwdtest.Const(200, map[string]any{"rulebases": []any{map[string]any{"scopeId": "LOCAL", "rulebaseId": "PRIMARY", "editable": true}}, "entries": []any{map[string]any{"diffType": "ADDED"}}}),
 	}
 	in := `{"network_id":"n1","name":"allow web","firewall_rules":[{"op":"add","device":"fw1","predecessor":"r0","rule":{"name":"allow-web","action":"PERMIT","enabled":true}}]`
 	r, srv := mustRun(t, "edit-change-set", routes, in+`}`)
@@ -244,7 +266,7 @@ func TestDraftChangeSetStagesAWholeConfigAndEditsMovesAndDiscardsFirewallRules(t
 			return 204, nil
 		},
 		"POST " + fw + "rule2": func(r *http.Request, _ []byte) (int, any) { discarded = r.URL.RawQuery; return 204, nil },
-		"GET /api/networks/n1/change-sets/cs1/devices/fw1/security-rules-diff": fwdtest.Const(200, map[string]any{"rulebases": []any{}, "entries": []any{}}),
+		"GET /api/networks/n1/change-sets/cs1/devices/fw1/security-rules-diff": fwdtest.Const(200, map[string]any{"rulebases": []any{map[string]any{"scopeId": "LOCAL", "rulebaseId": "PRIMARY", "editable": true}}, "entries": []any{}}),
 	}
 	in := `{"network_id":"n1","name":"cfg","devices":[{"device":"r1","config":"hostname r1\ninterface lo0\n"}],"firewall_rules":[` +
 		`{"op":"edit","device":"fw1","rule_id":"rule1","rule":{"name":"allow-web","action":"PERMIT","enabled":true}},` +

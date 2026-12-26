@@ -9,8 +9,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/model"
+	"github.com/forwardnetworks/fwdctl/modelport"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const inventoryName = "inspect-inventory"
@@ -26,7 +28,7 @@ type inventoryInput struct {
 	Name       string `json:"name"`
 	Limit      int    `json:"limit"`
 	Offset     int    `json:"offset"`
-	// Vendor keeps the devices of one vendor (kinds devices and security_rules_experimental): Forward's vendor name, case-insensitive, such as FORTINET or CISCO.
+	// Vendor keeps the devices of one vendor (kinds devices and security_rules): Forward's vendor name, case-insensitive, such as FORTINET or CISCO.
 	Vendor string `json:"vendor"`
 	// CompareToSnapshotID (kind devices) lists the devices added and removed since another snapshot.
 	CompareToSnapshotID string `json:"compare_to_snapshot_id"`
@@ -82,7 +84,7 @@ const maxInventoryDevices = 200
 var summaryHeavyTimeout = 120 * time.Second
 
 const (
-	// the security rules model is experimental (PAN-OS and FortiOS; FortiOS native rules are off unless the org property NQE_SECURITY_RULES_FORTIOS is true): counts only, per device
+	// the security rules model, experimental before 26.12 (PAN-OS and FortiOS; FortiOS native rules are off unless the org property NQE_SECURITY_RULES_FORTIOS is true): counts only, per device
 	// and scope. invSecurityRules uses the fields of a current build; invSecurityRulesCore only those every build with the model has.
 	invSecurityRules = `@query
 query(deviceName: String, nameGlob: String, vendorName: String) =
@@ -97,8 +99,7 @@ select {
   Rules: sum(foreach rb in scope.rulebases select length(rb.rules)),
   "Address objects": length(scope.addressObjects),
   "Dynamic address objects": length(scope.dynamicAddressObjects),
-  Regions: length(scope.regions),
-  "Zone objects": length(scope.zoneObjects),
+  Regions: length(scope.regionObjects),
   "User objects": length(scope.userObjects),
   "User groups": length(scope.userGroups)
 }
@@ -115,7 +116,6 @@ select {
   Rulebases: length(scope.rulebases),
   Rules: sum(foreach rb in scope.rulebases select length(rb.rules)),
   "Address objects": length(scope.addressObjects),
-  Regions: length(scope.regions),
   "User objects": length(scope.userObjects)
 }
 order by Rules desc, "Address objects" desc, Device asc natural;`
@@ -456,7 +456,7 @@ var inventoryKindInputs = map[string][]string{
 	"rows":          {"device", "account", "name", "limit", "offset", "snapshot_id"},
 }
 
-func inspectInventory(ctx context.Context, s *fwd.Session, raw json.RawMessage) (result.Result, error) {
+func inspectInventory(ctx context.Context, s session.Session, raw json.RawMessage) (result.Result, error) {
 	var in inventoryInput
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return result.Result{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
@@ -502,11 +502,11 @@ func inspectInventory(ctx context.Context, s *fwd.Session, raw json.RawMessage) 
 	if err != nil {
 		return result.Result{}, err
 	}
-	cx := fwd.Context(in.NetworkID, snap)
-	if snap != nil && !fwd.IsReady(snap) {
+	cx := modelport.SnapshotContext(in.NetworkID, snap)
+	if snap != nil && !session.IsReady(snap) {
 		return notReadySnapshot(inventoryName, cx, snap, "")
 	}
-	if !fwd.IsReady(snap) {
+	if !session.IsReady(snap) {
 		return result.NewUnknown(inventoryName, "No processed snapshot is available to read", cx,
 			[]string{"no processed snapshot; nothing was read"}, result.Options{NextActions: []string{"investigate-collection-failure"}})
 	}
@@ -556,7 +556,7 @@ func inspectInventory(ctx context.Context, s *fwd.Session, raw json.RawMessage) 
 			return result.Result{}, gerr
 		}
 		query, params["deviceName"], params["deviceNames"], params["nameGlob"], params["vendorName"] = invDevices, in.Device, nonNilNames(in.Devices), glob, vendorParam(in.Vendor)
-	case "security_rules_experimental":
+	case "security_rules", "security_rules_experimental":
 		return inventorySecurityRules(ctx, s, in, cx, limits)
 	case "interfaces":
 		query, params["deviceName"], params["deviceNames"], params["ifaceName"] = invInterfaces, in.Device, nonNilNames(in.Devices), in.Name
@@ -580,8 +580,8 @@ func inspectInventory(ctx context.Context, s *fwd.Session, raw json.RawMessage) 
 	default:
 		return result.NewError(inventoryName, "unknown kind "+in.Kind, cx), nil
 	}
-	out, err := s.RunNQE(ctx, in.NetworkID, fwd.NQERun{Query: query, Parameters: params, SnapshotID: fwd.SnapshotID(cx), Limit: in.Limit, Offset: in.Offset})
-	if errors.Is(err, fwd.ErrSnapshotNotReady) {
+	out, err := s.RunNQE(ctx, in.NetworkID, model.NQERun{Query: query, Parameters: params, SnapshotID: modelport.SnapshotID(cx), Limit: in.Limit, Offset: in.Offset})
+	if errors.Is(err, model.ErrSnapshotNotReady) {
 		return result.NewUnknown(inventoryName, "The snapshot became unavailable; nothing was read", cx, []string{err.Error()}, result.Options{})
 	}
 	if err != nil {
@@ -623,11 +623,11 @@ func inspectInventory(ctx context.Context, s *fwd.Session, raw json.RawMessage) 
 	if in.Offset > 0 || int64(end) < out.Total {
 		omitted = append(omitted, result.Omission{What: noun(in.Kind), Total: int(out.Total), Shown: len(out.Items), From: in.Offset, Paged: true, Next: pageNext(end, int(out.Total))})
 	}
-	detail := map[string]any{"kind": in.Kind, "filters": filters, "total": out.Total, "offset": in.Offset, "returned": len(out.Items), "rows": fwd.Records(out.Items)}
+	detail := map[string]any{"kind": in.Kind, "filters": filters, "total": out.Total, "offset": in.Offset, "returned": len(out.Items), "rows": session.Records(out.Items)}
 	if in.Kind == "devices" && len(in.Devices) > 0 && in.Offset == 0 && int64(end) >= out.Total {
 		// every matching row is on this page, so a listed name with no row is not in the snapshot (or another filter dropped it)
 		found := map[string]bool{}
-		for _, r := range fwd.Records(out.Items) {
+		for _, r := range session.Records(out.Items) {
 			if n, ok := r["Device"].(string); ok {
 				found[n] = true
 			}
@@ -647,8 +647,8 @@ func inspectInventory(ctx context.Context, s *fwd.Session, raw json.RawMessage) 
 	next := inventoryNext(in.Kind)
 	if in.Kind == "cloud_gateways" {
 		// the counts by kind and state cover every gateway that matches the filters, not just this page
-		if sum, serr := s.RunNQE(ctx, in.NetworkID, fwd.NQERun{Query: invCloudGatewaysSummary, Parameters: params, SnapshotID: fwd.SnapshotID(cx), Limit: maxInventoryLimit}); serr == nil {
-			recs := fwd.Records(sum.Items)
+		if sum, serr := s.RunNQE(ctx, in.NetworkID, model.NQERun{Query: invCloudGatewaysSummary, Parameters: params, SnapshotID: modelport.SnapshotID(cx), Limit: maxInventoryLimit}); serr == nil {
+			recs := session.Records(sum.Items)
 			detail["by_kind_and_state"] = recs
 			down := int64(0)
 			for _, r := range recs {
@@ -683,10 +683,10 @@ func inspectInventory(ctx context.Context, s *fwd.Session, raw json.RawMessage) 
 		limits = append(limits, "IPv4 addresses are those on subinterfaces and on routed-VLAN (SVI) interfaces, with the VRFs they are in; IPv6 addresses and FHRP virtual addresses are not in this list (inspect-inventory kind ip_owner reads the FHRP ones)")
 	case "routes":
 		limits = append(limits, "the forwarding table as Forward modelled it from the collected state, one row per next hop of every IPv4 route (IPv6 and MPLS tables are not read); filter by device and name (the VRF), page with offset")
-		if dr, derr := s.RunNQE(ctx, in.NetworkID, fwd.NQERun{Query: invDefaultRoutes, Parameters: params, SnapshotID: fwd.SnapshotID(cx), Limit: maxInventoryLimit}); derr != nil {
+		if dr, derr := s.RunNQE(ctx, in.NetworkID, model.NQERun{Query: invDefaultRoutes, Parameters: params, SnapshotID: modelport.SnapshotID(cx), Limit: maxInventoryLimit}); derr != nil {
 			limits = append(limits, "whether each VRF has a default route could not be read: "+derr.Error())
 		} else {
-			defs := fwd.Records(dr.Items)
+			defs := session.Records(dr.Items)
 			missing := 0
 			for _, d := range defs {
 				if v, ok := d["Default route"].(bool); ok && !v {
@@ -708,14 +708,14 @@ func inspectInventory(ctx context.Context, s *fwd.Session, raw json.RawMessage) 
 	}
 	return result.Build(inventoryName, result.OK, finding,
 		result.Deterministic, cx, result.Options{Limits: limits, Omitted: omitted, NextActions: next,
-			Evidence: []result.Evidence{result.NewEvidence(result.EvState, "runNqeQuery", fwd.SnapshotIDPtr(snap), detail,
+			Evidence: []result.Evidence{result.NewEvidence(result.EvState, "runNqeQuery", session.SnapshotIDPtr(snap), detail,
 				fmt.Sprintf("%s: %d of %d", in.Kind, len(out.Items), out.Total))}})
 }
 
 // noun is what a kind's rows are called in a sentence.
 func noun(kind string) string {
 	switch kind {
-	case "security_rules_experimental":
+	case "security_rules", "security_rules_experimental":
 		return "security rule scopes"
 	case "cloud_accounts":
 		return "cloud accounts"
@@ -753,21 +753,21 @@ func inventoryNext(kind string) []string {
 	return []string{"check-network-compliance"}
 }
 
-func inventorySummary(ctx context.Context, s *fwd.Session, in inventoryInput, cx result.Context, limits []string) (result.Result, error) {
+func inventorySummary(ctx context.Context, s session.Session, in inventoryInput, cx result.Context, limits []string) (result.Result, error) {
 	started := time.Now()
-	sid := fwd.SnapshotID(cx)
-	run := func(q string, limit int) (fwd.NQEOutcome, error) {
-		return s.RunNQE(ctx, in.NetworkID, fwd.NQERun{Query: q, SnapshotID: sid, Limit: limit})
+	sid := modelport.SnapshotID(cx)
+	run := func(q string, limit int) (session.NQEOutcome, error) {
+		return s.RunNQE(ctx, in.NetworkID, model.NQERun{Query: q, SnapshotID: sid, Limit: limit})
 	}
 	devices, err := run(invSummaryDeviceCount, 1)
-	if errors.Is(err, fwd.ErrSnapshotNotReady) {
+	if errors.Is(err, model.ErrSnapshotNotReady) {
 		return result.NewUnknown(inventoryName, "The snapshot became unavailable; nothing was read", cx, []string{err.Error()}, result.Options{})
 	}
 	if err != nil {
 		return result.Result{}, err
 	}
 	nDevices := 0
-	if r := fwd.Records(devices.Items); len(r) == 1 {
+	if r := session.Records(devices.Items); len(r) == 1 {
 		if f, ok := r[0]["Devices"].(float64); ok {
 			nDevices = int(f)
 		}
@@ -779,7 +779,7 @@ func inventorySummary(ctx context.Context, s *fwd.Session, in inventoryInput, cx
 	}
 	// the vendor and type groupings and the heavier per-device counts run side by side; the heavy counts get a bounded time, so a very large network answers with what is cheap instead of not answering
 	type out struct {
-		o   fwd.NQEOutcome
+		o   session.NQEOutcome
 		err error
 	}
 	var wg sync.WaitGroup
@@ -791,7 +791,7 @@ func inventorySummary(ctx context.Context, s *fwd.Session, in inventoryInput, cx
 		defer wg.Done()
 		cctx, cancel := context.WithTimeout(ctx, summaryHeavyTimeout)
 		defer cancel()
-		counts.o, counts.err = s.RunNQE(cctx, in.NetworkID, fwd.NQERun{Query: invSummaryCounts, SnapshotID: sid, Limit: 1})
+		counts.o, counts.err = s.RunNQE(cctx, in.NetworkID, model.NQERun{Query: invSummaryCounts, SnapshotID: sid, Limit: 1})
 	}()
 	wg.Wait()
 	if vendors.err != nil {
@@ -803,13 +803,13 @@ func inventorySummary(ctx context.Context, s *fwd.Session, in inventoryInput, cx
 	countsRow := map[string]any{"Devices": nDevices}
 	if counts.err != nil {
 		limits = append(limits, fmt.Sprintf("the interface, VLAN, VRF, host and cloud-account counts were not read within %s on this network (%v): the device, vendor and type counts above are complete; ask inspect-inventory for kind interfaces, vlans, vrfs or hosts with a device filter for the rest", summaryHeavyTimeout, counts.err))
-	} else if cr := fwd.Records(counts.o.Items); len(cr) == 1 {
+	} else if cr := session.Records(counts.o.Items); len(cr) == 1 {
 		countsRow = cr[0]
 	}
 	if took := time.Since(started); took > 20*time.Second {
 		limits = append(limits, fmt.Sprintf("this took %s: the first query against a large snapshot can take minutes while Forward loads it, and later ones take seconds", took.Round(time.Second)))
 	}
-	detail := map[string]any{"kind": "summary", "counts": countsRow, "by_vendor": fwd.Records(vendors.o.Items), "by_device_type": fwd.Records(types.o.Items)}
+	detail := map[string]any{"kind": "summary", "counts": countsRow, "by_vendor": session.Records(vendors.o.Items), "by_device_type": session.Records(types.o.Items)}
 	return result.Build(inventoryName, result.OK, fmt.Sprintf("%d devices across %d vendors", nDevices, len(vendors.o.Items)),
 		result.Deterministic, cx, result.Options{Limits: limits, NextActions: []string{"inspect-vulnerabilities", "investigate-collection-failure"},
 			Evidence: []result.Evidence{result.NewEvidence(result.EvState, "runNqeQuery", cx.SnapshotID, detail, strings.TrimSpace(fmt.Sprintf("%d devices", nDevices)))}})
@@ -817,7 +817,7 @@ func inventorySummary(ctx context.Context, s *fwd.Session, in inventoryInput, cx
 
 // kindFilters are the filter inputs each kind of rows takes; a filter a kind does not take is refused, never silently ignored (a no-op filter that still says "123 match" misleads).
 var kindFilters = map[string][]string{
-	"summary": {}, "security_rules_experimental": {"device", "name", "vendor"}, "devices": {"device", "name", "vendor"}, "interfaces": {"device", "name"}, "vlans": {"device", "name"}, "vrfs": {"device", "name"}, "hosts": {"device", "name"},
+	"summary": {}, "security_rules": {"device", "name", "vendor"}, "security_rules_experimental": {"device", "name", "vendor"}, "devices": {"device", "name", "vendor"}, "interfaces": {"device", "name"}, "vlans": {"device", "name"}, "vrfs": {"device", "name"}, "hosts": {"device", "name"},
 	"routes": {"device", "name"}, "igp_neighbors": {"device", "name"},
 	"cloud": {"account", "name"}, "cloud_routes": {"account", "name"}, "cloud_security": {"account", "name"}, "cloud_gateways": {"account", "name"},
 	"cloud_subnets": {"account", "name"}, "cloud_instances": {"account", "name"}, "cloud_accounts": {"account"}, "cloud_coverage": {}, "endpoints": {"name"}, "lifecycle": {}, "services": {}, "bgp_families": {"name"},
@@ -870,16 +870,16 @@ func nameGlobOf(name string) (string, error) {
 
 // cloudFilterHint says which cloud account names exist when a cloud kind found nothing for the account filter, and when the value given is a VPC name instead (the account filter
 // matches an account NAME exactly; a VPC goes in name). It reads the account list once and is silent when that read fails or no account was given.
-func cloudFilterHint(ctx context.Context, s *fwd.Session, in inventoryInput, cx result.Context) []string {
+func cloudFilterHint(ctx context.Context, s session.Session, in inventoryInput, cx result.Context) []string {
 	if in.Account == "" {
 		return nil
 	}
-	out, err := s.RunNQE(ctx, in.NetworkID, fwd.NQERun{Query: invCloudAccounts, Parameters: map[string]any{"accountName": ""}, SnapshotID: fwd.SnapshotID(cx), Limit: 50})
+	out, err := s.RunNQE(ctx, in.NetworkID, model.NQERun{Query: invCloudAccounts, Parameters: map[string]any{"accountName": ""}, SnapshotID: modelport.SnapshotID(cx), Limit: 50})
 	if err != nil {
 		return nil
 	}
 	var names []string
-	for _, r := range fwd.Records(out.Items) {
+	for _, r := range session.Records(out.Items) {
 		if n := fmt.Sprint(r["Account"]); n != "" && n != "<nil>" {
 			names = append(names, n)
 		}
@@ -896,33 +896,46 @@ func cloudFilterHint(ctx context.Context, s *fwd.Session, in inventoryInput, cx 
 	return []string{hint + fmt.Sprintf("; %q is not one of them (a VPC or VNet name goes in name, not account)", in.Account)}
 }
 
-// inventorySecurityRules is kind security_rules_experimental: per device and scope, how many rulebases, rules and scope objects Forward's EXPERIMENTAL security rules model holds. The
-// model is PAN-OS and FortiOS only, FortiOS is off unless the org property NQE_SECURITY_RULES_FORTIOS is true, and it changes between builds, so the result is marked experimental,
+// inventorySecurityRules is kind security_rules (old name security_rules_experimental): per device and scope, how many rulebases, rules and scope objects Forward's security rules model holds. The
+// model is PAN-OS and FortiOS only, FortiOS is off unless the org property NQE_SECURITY_RULES_FORTIOS is true, and before 26.12 it was experimental and off by default, so there (and when the release cannot be read) the result is marked experimental;
 // empty is never read as "no rules", and the fields of a current build fall back to a core set when the org's build lacks them.
-func inventorySecurityRules(ctx context.Context, s *fwd.Session, in inventoryInput, cx result.Context, limits []string) (result.Result, error) {
+func inventorySecurityRules(ctx context.Context, s session.Session, in inventoryInput, cx result.Context, limits []string) (result.Result, error) {
 	glob, gerr := nameGlobOf(in.Name)
 	if gerr != nil {
 		return result.Result{}, gerr
 	}
 	params := map[string]any{"deviceName": in.Device, "nameGlob": glob, "vendorName": vendorParam(in.Vendor)}
 	limits = append(limits, "rows are ordered by rule count, then address objects, largest first; name is a substring of the device name and vendor is Forward's vendor name (FORTINET, PALO_ALTO_NETWORKS...)")
-	limits = append(limits, "EXPERIMENTAL: Forward's security rules model (device.securityPolicy) is experimental and changes between builds; it covers PAN-OS and FortiOS, FortiOS native rules only when the organization property NQE_SECURITY_RULES_FORTIOS is true (inspect-environment shows it), and PAN-OS native rules sit behind their own flag. Do not treat these counts as a complete policy")
+	experimental, mark := beforeRelease2612(ctx, s), ""
+	if experimental {
+		mark = "EXPERIMENTAL "
+		limits = append(limits, "EXPERIMENTAL: before Forward 26.12 (or with a release that could not be read) the security rules model (device.securityPolicy) is experimental and changes between builds; it covers PAN-OS and FortiOS, FortiOS native rules only when the organization property NQE_SECURITY_RULES_FORTIOS is true (inspect-environment shows it), and PAN-OS native rules sit behind their own flag. Do not treat these counts as a complete policy")
+	} else {
+		limits = append(limits, "the security rules model covers PAN-OS and FortiOS; NQE_SECURITY_RULES_PANOS and NQE_SECURITY_RULES_FORTIOS are on by default from Forward 26.12, and an organization can turn them off (inspect-environment shows it). Do not treat these counts as a complete policy")
+	}
 	full := true
-	out, err := s.RunNQE(ctx, in.NetworkID, fwd.NQERun{Query: invSecurityRules, Parameters: params, SnapshotID: fwd.SnapshotID(cx), Limit: in.Limit, Offset: in.Offset})
-	if _, _, isQuery := fwd.QueryErrors(err); err != nil && isQuery {
+	out, err := s.RunNQE(ctx, in.NetworkID, model.NQERun{Query: invSecurityRules, Parameters: params, SnapshotID: modelport.SnapshotID(cx), Limit: in.Limit, Offset: in.Offset})
+	if _, _, isQuery := session.QueryErrors(err); err != nil && isQuery {
 		full = false
-		limits = append(limits, "this organization's Forward build lacks some current security-model fields, so dynamic address objects, zone objects and user groups are not counted; `fwdctl nqe lint --org` shows what its schema has")
-		out, err = s.RunNQE(ctx, in.NetworkID, fwd.NQERun{Query: invSecurityRulesCore, Parameters: params, SnapshotID: fwd.SnapshotID(cx), Limit: in.Limit, Offset: in.Offset})
+		limits = append(limits, "this organization's Forward build lacks some current security-model fields, so dynamic address objects, regions and user groups are not counted; `fwdctl nqe lint --org` shows what its schema has")
+		out, err = s.RunNQE(ctx, in.NetworkID, model.NQERun{Query: invSecurityRulesCore, Parameters: params, SnapshotID: modelport.SnapshotID(cx), Limit: in.Limit, Offset: in.Offset})
+	}
+	if diags, _, isQuery := session.QueryErrors(err); err != nil && isQuery {
+		var why []string
+		for _, d := range diags {
+			why = append(why, d.Message)
+		}
+		return result.Result{}, fmt.Errorf("%w: %s", err, strings.Join(why, "; "))
 	}
 	if err != nil {
 		return result.Result{}, err
 	}
 	if out.Total == 0 || len(out.Items) == 0 {
-		return result.NewUnknown(inventoryName, "No device carries the experimental security rules model in this snapshot", cx, append(limits,
-			"empty does not mean the devices have no rules: the model is off for FortiOS unless NQE_SECURITY_RULES_FORTIOS is true, PAN-OS native rules have their own flag, and other vendors are not covered; read the device's own config (inspect-device-files) for the rules themselves"),
+		return result.NewUnknown(inventoryName, "No device carries the "+strings.ToLower(mark)+"security rules model in this snapshot", cx, append(limits,
+			"empty does not mean the devices have no rules: the model is off for FortiOS when NQE_SECURITY_RULES_FORTIOS is false, PAN-OS native rules have their own flag, and other vendors are not covered; read the device's own config (inspect-device-files) for the rules themselves"),
 			result.Options{NextActions: []string{"inspect-environment", "inspect-device-files"}})
 	}
-	rows := fwd.Records(out.Items)
+	rows := session.Records(out.Items)
 	var scopes, rules, addr int64
 	vendors := map[string]int{}
 	for _, r := range rows {
@@ -939,10 +952,23 @@ func inventorySecurityRules(ctx context.Context, s *fwd.Session, in inventoryInp
 	if in.Offset > 0 || int64(len(rows)) < out.Total {
 		omitted = append(omitted, result.Omission{What: "scopes", Total: int(out.Total), Shown: len(rows), From: in.Offset, Paged: true, Next: joinNext(pageNext(in.Offset+len(rows), int(out.Total)), "the totals cover the rows shown")})
 	}
-	finding := fmt.Sprintf("EXPERIMENTAL model: %d scope row(s) across %d vendor(s) on this page, %d rules and %d address objects", scopes, len(vendors), rules, addr)
-	detail := map[string]any{"kind": in.Kind, "experimental": true, "total": out.Total, "offset": in.Offset, "returned": len(rows), "current_build_fields": full, "by_vendor": vendors, "rows": rows}
+	finding := mark + fmt.Sprintf("model: %d scope row(s) across %d vendor(s) on this page, %d rules and %d address objects", scopes, len(vendors), rules, addr)
+	detail := map[string]any{"kind": in.Kind, "experimental": experimental, "total": out.Total, "offset": in.Offset, "returned": len(rows), "current_build_fields": full, "by_vendor": vendors, "rows": rows}
 	return result.Build(inventoryName, result.OK, finding, result.Deterministic, cx, result.Options{Limits: limits, Omitted: omitted, NextActions: []string{"inspect-environment", "inspect-device-files"},
 		Evidence: []result.Evidence{result.NewEvidence(result.EvState, "runNqeQuery", cx.SnapshotID, detail, finding)}})
+}
+
+// beforeRelease2612 says whether the appserver is older than 26.12; a release that cannot be read counts as older.
+func beforeRelease2612(ctx context.Context, s session.Session) bool {
+	v, _, err := s.API().Version.Get(ctx)
+	if err != nil || v == nil {
+		return true
+	}
+	var major, minor int
+	if _, err := fmt.Sscanf(releaseOf(firstNonEmpty(v.Release, v.Version)), "%d.%d", &major, &minor); err != nil {
+		return true
+	}
+	return major < 26 || (major == 26 && minor < 12)
 }
 
 // vendorParam is the vendor filter in the form NQE's toString writes an enumeration ("Vendor.FORTINET"); "" is no filter.
@@ -952,6 +978,15 @@ func vendorParam(v string) string {
 		return ""
 	}
 	return "Vendor." + strings.TrimPrefix(v, "VENDOR.")
+}
+
+// osParam is the OS filter in the same form ("OS.FORTIOS"); "" is no filter.
+func osParam(v string) string {
+	v = strings.ToUpper(strings.TrimSpace(v))
+	if v == "" {
+		return ""
+	}
+	return "OS." + strings.TrimPrefix(v, "OS.")
 }
 
 // nonNilNames is names, or an empty list (an NQE List parameter must be a list, never null).

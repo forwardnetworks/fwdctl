@@ -8,13 +8,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/model"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // inspectCollectionDiscovery is view discovery: Forward's device discovery as it stands. It lists the discovery jobs, the devices they found that are not yet collection devices (grouped by type and vendor, with why each is not
 // ready to be added), and the scheduled discoveries. It starts nothing: a scan touches the customer's network and is a separate, confirmed action.
-func inspectCollectionDiscovery(ctx context.Context, s *fwd.Session, raw json.RawMessage) (result.Result, error) {
+func inspectCollectionDiscovery(ctx context.Context, s session.Session, raw json.RawMessage) (result.Result, error) {
 	var in struct {
 		NetworkID string `json:"network_id"`
 		Limit     int    `json:"limit"`
@@ -34,7 +35,7 @@ func inspectCollectionDiscovery(ctx context.Context, s *fwd.Session, raw json.Ra
 		}
 	}
 	cx := result.Context{NetworkID: in.NetworkID, State: "current"}
-	found, _, err := s.Client.DeviceDiscovery.ListDiscovered(ctx, in.NetworkID, time.Time{})
+	found, _, err := s.API().DeviceDiscovery.ListDiscovered(ctx, in.NetworkID, time.Time{})
 	if err != nil {
 		if r, ok := denialResult("inspect-collection", err, cx, "could not read the discovered devices"); ok {
 			return r, nil
@@ -106,19 +107,19 @@ func inspectCollectionDiscovery(ctx context.Context, s *fwd.Session, raw json.Ra
 	}
 	shown, omitted := result.Cap(notAdded, limit, "discovered devices not yet added", "raise limit")
 	var schedules []map[string]any
-	if sch, _, serr := s.Client.DeviceDiscovery.ListScheduled(ctx, in.NetworkID); serr != nil {
+	if sch, _, serr := s.API().DeviceDiscovery.ListScheduled(ctx, in.NetworkID); serr != nil {
 		limits = append(limits, "the scheduled discoveries could not be read: "+serr.Error())
 	} else {
 		for _, x := range sch {
 			typ := ""
-			if g, gerr := fwd.Generic(x.Params); gerr == nil {
+			if g, gerr := model.Generic(x.Params); gerr == nil {
 				if m, ok := g.(map[string]any); ok {
 					typ = fmt.Sprint(m["type"])
 				}
 			}
 			row := map[string]any{"id": x.ID, "name": x.Name, "enabled": x.Enabled, "type": typ, "runs": "after every collection"}
 			if x.Schedule != nil {
-				g, _ := fwd.Generic(x.Schedule)
+				g, _ := model.Generic(x.Schedule)
 				row["runs"] = g
 			}
 			schedules = append(schedules, row)

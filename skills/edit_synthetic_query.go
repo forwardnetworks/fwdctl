@@ -7,10 +7,10 @@ import (
 	"sort"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const editSyntheticQueryName = "edit-synthetic-query"
@@ -29,9 +29,9 @@ type editSyntheticQueryInput struct {
 	Apply              bool   `json:"apply"`
 }
 
-var syntheticKinds = map[string]forward.SyntheticNodeKind{
-	"internet": forward.SyntheticInternet, "intranet": forward.SyntheticIntranet, "l3vpn": forward.SyntheticL3VPN,
-	"l2vpn": forward.SyntheticL2VPN, "adjacent-network": forward.SyntheticAdjacentNetwork,
+var syntheticKinds = map[string]domain.SyntheticNodeKind{
+	"internet": domain.SyntheticInternet, "intranet": domain.SyntheticIntranet, "l3vpn": domain.SyntheticL3VPN,
+	"l2vpn": domain.SyntheticL2VPN, "adjacent-network": domain.SyntheticAdjacentNetwork,
 }
 
 const maxSyntheticPreviewRows = 25
@@ -40,7 +40,7 @@ const maxSyntheticPreviewRows = 25
 // query, or detaches it. It reads the node first, previews the query with Forward's own compute (changing nothing), refuses a query that
 // produces an error, and after the write reads the node back: the new query id must be there and its result error-free. The undo is the previous
 // query id (or a detach). With no query_id and no detach it only lists the queries that fit the node kind.
-func editSyntheticQuery(ctx context.Context, s *fwd.Session, raw json.RawMessage) (result.Result, error) {
+func editSyntheticQuery(ctx context.Context, s session.Session, raw json.RawMessage) (result.Result, error) {
 	var in editSyntheticQueryInput
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return result.Result{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
@@ -50,7 +50,7 @@ func editSyntheticQuery(ctx context.Context, s *fwd.Session, raw json.RawMessage
 		return result.Result{}, fmt.Errorf("%w: kind is internet, intranet, l3vpn, l2vpn or adjacent-network", ErrInvalidInput)
 	}
 	in.QueryID, in.Name = strings.TrimSpace(in.QueryID), strings.TrimSpace(in.Name)
-	if in.NetworkID == "" || (kind != forward.SyntheticInternet && in.Name == "") {
+	if in.NetworkID == "" || (kind != domain.SyntheticInternet && in.Name == "") {
 		return result.Result{}, fmt.Errorf("%w: network_id is required, and name for every kind except internet (it has one node)", ErrInvalidInput)
 	}
 	if in.Detach && in.QueryID != "" {
@@ -93,7 +93,7 @@ func editSyntheticQuery(ctx context.Context, s *fwd.Session, raw json.RawMessage
 		}
 		return []result.Evidence{result.NewEvidence(result.EvTopology, "syntheticQuery", nil, d, "")}
 	}
-	preview := func(r *forward.SyntheticQueryResult) map[string]any {
+	preview := func(r *domain.SyntheticQueryResult) map[string]any {
 		out := map[string]any{"connection_count": len(r.Connections)}
 		rows := make([]map[string]any, 0)
 		for i, c := range r.Connections {
@@ -130,7 +130,7 @@ func editSyntheticQuery(ctx context.Context, s *fwd.Session, raw json.RawMessage
 		return result.Build(editSyntheticQueryName, result.OK, fmt.Sprintf("The node %q already uses %s; nothing to change", node.Name, map[bool]string{true: "that query", false: "no query"}[want != ""]),
 			result.Deterministic, cx, result.Options{Mode: mode, Evidence: ev(nil), Limits: limits, NextActions: next})
 	}
-	var computed *forward.SyntheticQueryResult
+	var computed *domain.SyntheticQueryResult
 	if want != "" {
 		computed, err = s.ComputeSyntheticQuery(ctx, in.NetworkID, kind, want)
 		if err != nil {
@@ -143,7 +143,7 @@ func editSyntheticQuery(ctx context.Context, s *fwd.Session, raw json.RawMessage
 		}
 	}
 	nameField := ""
-	if kind != forward.SyntheticInternet {
+	if kind != domain.SyntheticInternet {
 		nameField = fmt.Sprintf(`"name": %q, `, node.Name)
 	}
 	undoCall := func(body string) string {
@@ -173,12 +173,12 @@ func editSyntheticQuery(ctx context.Context, s *fwd.Session, raw json.RawMessage
 		extra["preview"] = preview(computed)
 	}
 	// What the node holds now versus what the candidate would generate, so "276 vs 272, exactly the 4 INET rows gone" is proven before attaching.
-	var before []forward.SyntheticNodeConn
+	var before []domain.SyntheticNodeConn
 	if node.QueryResult != nil {
 		before = node.QueryResult.Connections
 	}
 	if want != "" || prior != "" {
-		var cand []forward.SyntheticNodeConn
+		var cand []domain.SyntheticNodeConn
 		if computed != nil {
 			cand = computed.Connections
 		}
@@ -235,7 +235,7 @@ func editSyntheticQuery(ctx context.Context, s *fwd.Session, raw json.RawMessage
 }
 
 // connKey identifies a connection by where it attaches: uplink device and port, VRF and VLAN.
-func connKey(c forward.SyntheticNodeConn) string {
+func connKey(c domain.SyntheticNodeConn) string {
 	v := ""
 	if c.Vlan != nil {
 		v = fmt.Sprint(*c.Vlan)
@@ -244,7 +244,7 @@ func connKey(c forward.SyntheticNodeConn) string {
 }
 
 // connFingerprint is everything else about a connection that a change could touch.
-func connFingerprint(c forward.SyntheticNodeConn) string {
+func connFingerprint(c domain.SyntheticNodeConn) string {
 	b, _ := json.Marshal(connRow(c))
 	return string(b)
 }
@@ -253,9 +253,9 @@ const maxConnDiffRows = 40
 
 // diffConnections compares two connection sets by attachment (uplink, VRF, VLAN): which were added, which removed, and which stayed but changed
 // (gateway, discovery, subnets, peers...). Counts are exact; examples are bounded and in a stable order.
-func diffConnections(before, after []forward.SyntheticNodeConn) map[string]any {
-	idx := func(cs []forward.SyntheticNodeConn) map[string]forward.SyntheticNodeConn {
-		m := map[string]forward.SyntheticNodeConn{}
+func diffConnections(before, after []domain.SyntheticNodeConn) map[string]any {
+	idx := func(cs []domain.SyntheticNodeConn) map[string]domain.SyntheticNodeConn {
+		m := map[string]domain.SyntheticNodeConn{}
 		for _, c := range cs {
 			m[connKey(c)] = c
 		}

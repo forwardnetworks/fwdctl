@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // unsupportedKinds are the devices Forward's discovery names as unsupported (the explicit detectors in its device-type discovery configuration, read by a peer session; not re-read here). A match on the output of a device whose
@@ -23,7 +23,7 @@ const unsupportedType = "UNSUPPORTED_DEVICE_TYPE"
 
 // explainUnsupported adds, to each failed-device row of type UNSUPPORTED_DEVICE_TYPE, the reason, the platform's likely identity and the type its connectivity test discovered, and returns the counts by platform and the limits that
 // say what to do. It changes nothing in Forward.
-func explainUnsupported(ctx context.Context, s *fwd.Session, networkID string, kept []map[string]any) (map[string]int, []string) {
+func explainUnsupported(ctx context.Context, s session.Session, networkID string, kept []map[string]any) (map[string]int, []string) {
 	if len(kept) == 0 {
 		return nil, nil
 	}

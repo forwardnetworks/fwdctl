@@ -4,14 +4,14 @@ import (
 	"context"
 	"errors"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/ports"
 )
 
 // ErrProfileInUse is Forward's refusal to delete an endpoint profile that an endpoint in any of the organization's networks still uses.
-var ErrProfileInUse = forward.ErrEndpointProfileInUse
+var ErrProfileInUse = ports.ErrEndpointProfileInUse
 
 // EndpointProfiles lists every endpoint profile of the organization (profiles are organization-wide, not per network).
-func (s *Session) EndpointProfiles(ctx context.Context) ([]forward.EndpointProfile, error) {
+func (s *Session) EndpointProfiles(ctx context.Context) ([]ports.EndpointProfile, error) {
 	list, _, err := s.Client.Endpoints.ListProfiles(ctx, "")
 	if err == nil {
 		s.Annotate(intp(len(list)), false)
@@ -20,7 +20,7 @@ func (s *Session) EndpointProfiles(ctx context.Context) ([]forward.EndpointProfi
 }
 
 // CreateEndpointProfile creates a profile from a definition (the read type: only the fields of its type are sent) and returns the stored one.
-func (s *Session) CreateEndpointProfile(ctx context.Context, def forward.EndpointProfile) (*forward.EndpointProfile, error) {
+func (s *Session) CreateEndpointProfile(ctx context.Context, def ports.EndpointProfile) (*ports.EndpointProfile, error) {
 	got, _, err := s.Client.Endpoints.CreateProfileDefinition(ctx, def)
 	return got, err
 }
@@ -30,7 +30,7 @@ func (s *Session) AssignEndpointProfile(ctx context.Context, networkID, endpoint
 	if profileID == "" {
 		return errors.New("a profile id is required")
 	}
-	_, err := s.Client.Endpoints.Patch(ctx, networkID, endpoint, endpointType, forward.EndpointPatch{ProfileID: &profileID})
+	_, err := s.Client.Endpoints.Patch(ctx, networkID, endpoint, endpointType, ports.EndpointPatch{ProfileID: &profileID})
 	return err
 }
 

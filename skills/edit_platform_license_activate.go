@@ -7,9 +7,10 @@ import (
 	"fmt"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/model"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 // licenseActivateDefinition is the definition of edit-platform licensing activate: the stored licence to activate and, for an org that uses Software Central (an on-prem licence), the fingerprint of the customer's own deployment.
@@ -20,7 +21,7 @@ type licenseActivateDefinition struct {
 
 // planLicenseActivate activates one stored licence on one NAMED organization (name = the organization id). SaaS only, platform-scoped, Preview. It cannot be undone one licence at a time (Forward refuses to invalidate an
 // activated licence, and a second activation), so apply needs confirm equal to the organization id. The dry run reads the org's licences and refuses what Forward would refuse: an unknown licence, an invalidated one, one already activated.
-func planLicenseActivate(ctx context.Context, s *fwd.Session, in editPlatformInput) (*networkPlan, error) {
+func planLicenseActivate(ctx context.Context, s session.Session, in editPlatformInput) (*networkPlan, error) {
 	org := strings.TrimSpace(in.Name)
 	var d licenseActivateDefinition
 	if len(in.Definition) > 0 {
@@ -32,14 +33,14 @@ func planLicenseActivate(ctx context.Context, s *fwd.Session, in editPlatformInp
 	if org == "" || d.LicenseID == "" {
 		return nil, fmt.Errorf("%w: licensing activate needs name (the organization id) and definition.license_id; definition.fingerprint only for an on-prem licence (an org with Software Central on)", ErrInvalidInput)
 	}
-	list, _, err := s.Client.Licensing.ListForOrg(ctx, org)
-	if errors.Is(err, forward.ErrEndpointNotServed) {
+	list, _, err := s.API().Licensing.ListForOrg(ctx, org)
+	if errors.Is(err, domain.ErrEndpointNotServed) {
 		return nil, fmt.Errorf("%w: this Forward does not serve per-organization licences (SaaS only); nothing was planned", ErrInvalidInput)
 	}
 	if err != nil {
 		return nil, err
 	}
-	var found *forward.LicenseDetails
+	var found *domain.LicenseDetails
 	for i := range list {
 		if list[i].ID == d.LicenseID {
 			found = &list[i]
@@ -54,7 +55,7 @@ func planLicenseActivate(ctx context.Context, s *fwd.Session, in editPlatformInp
 	if found.Signed {
 		return nil, fmt.Errorf("%w: licence %s is already activated; a second activation is refused by Forward", ErrInvalidInput, d.LicenseID)
 	}
-	before, _ := fwd.Generic(list)
+	before, _ := model.Generic(list)
 	form := "SaaS form (no fingerprint)"
 	if d.Fingerprint != "" {
 		form = "on-prem form (bound to the fingerprint given, for good)"
@@ -67,15 +68,15 @@ func planLicenseActivate(ctx context.Context, s *fwd.Session, in editPlatformInp
 			"whether the org uses Software Central decides which form Forward accepts, and this skill does not read it: a wrong form is refused with a 400 and nothing changes, but a fingerprint from the wrong deployment is accepted and binds the licence to it for good",
 			"the licences listed in before include every stored licence of the organization"},
 		do: func(ctx context.Context) error {
-			_, _, err := s.Client.Licensing.ActivateForOrg(ctx, org, d.LicenseID, d.Fingerprint)
+			_, _, err := s.API().Licensing.ActivateForOrg(ctx, org, d.LicenseID, d.Fingerprint)
 			return err
 		},
 		verify: func(ctx context.Context) (bool, any, error) {
-			got, _, err := s.Client.Licensing.ListForOrg(ctx, org)
+			got, _, err := s.API().Licensing.ListForOrg(ctx, org)
 			if err != nil {
 				return false, nil, err
 			}
-			g, _ := fwd.Generic(got)
+			g, _ := model.Generic(got)
 			for _, l := range got {
 				if l.ID == d.LicenseID {
 					return l.Signed, g, nil

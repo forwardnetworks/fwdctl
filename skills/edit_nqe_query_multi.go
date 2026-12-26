@@ -1,7 +1,7 @@
 package skills
 
 import (
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
 	"context"
 	"errors"
@@ -9,8 +9,9 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/model"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 const maxQueryChanges = 25
@@ -27,7 +28,7 @@ type nqeChange struct {
 // source offline and compares it with what is committed; with typecheck it also stages the changes as drafts and has Forward type every changed query
 // and every query that imports one, then restores the drafts. Apply refuses if the library head moved since basis_commit_id (or since the plan was read),
 // commits all paths together, reads each back, and returns the previous and the new commit id.
-func editNQEQueries(ctx context.Context, s *fwd.Session, in editNQEQueryInput) (result.Result, error) {
+func editNQEQueries(ctx context.Context, s session.Session, in editNQEQueryInput) (result.Result, error) {
 	cx := result.Context{Scope: "account", State: "current"}
 	mode := result.ModeDryRun
 	if in.Apply {
@@ -398,7 +399,7 @@ func editNQEQueries(ctx context.Context, s *fwd.Session, in editNQEQueryInput) (
 const MaxQueryChanges = maxQueryChanges
 
 // diagMap turns Forward's errors per path into plain maps.
-func diagMap(in map[string][]forward.NQEDiagnostic) map[string][]map[string]any {
+func diagMap(in map[string][]domain.NQEDiagnostic) map[string][]map[string]any {
 	out := map[string][]map[string]any{}
 	for pth, ds := range in {
 		for _, d := range ds {
@@ -483,7 +484,7 @@ func multisetDiff(expected, found []string) (missing, unexpected []string) {
 }
 
 // draftPaths is the paths of a list of draft conflicts, in order.
-func draftPaths(cs []fwd.DraftConflict) []string {
+func draftPaths(cs []model.DraftConflict) []string {
 	out := make([]string, 0, len(cs))
 	for _, c := range cs {
 		out = append(out, c.Path)

@@ -12,7 +12,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/cliport"
+	"github.com/forwardnetworks/fwdctl/modelport"
 )
 
 // nqeDiff runs one ad-hoc query on two snapshots and reports the rows added, removed and changed, by key. It needs no saved query and no write to the organization, and it returns every difference (counts
@@ -71,9 +72,9 @@ func (a *app) nqeDiff() *cobra.Command {
 	return c
 }
 
-func diffSnapshots(ctx context.Context, sess *fwd.Session, network, query, before, after string, keys []string, max, show int, outPath string, stdout, stderr io.Writer) int {
+func diffSnapshots(ctx context.Context, sess cliport.Session, network, query, before, after string, keys []string, max, show int, outPath string, stdout, stderr io.Writer) int {
 	read := func(snap string) ([]map[string]any, bool) {
-		rows, total, truncated, err := sess.RunNQEAllWith(ctx, network, fwd.NQERun{Query: query, SnapshotID: snap}, max)
+		rows, total, truncated, err := sess.RunNQEAllWith(ctx, network, modelport.NQERun{Query: query, SnapshotID: snap}, max)
 		if err != nil {
 			fmt.Fprintf(stderr, "error: snapshot %s: %v\n", snap, err)
 			return nil, false

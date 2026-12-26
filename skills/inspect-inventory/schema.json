@@ -37,6 +37,7 @@
         "routes",
         "igp_neighbors",
         "bgp_families",
+        "security_rules",
         "security_rules_experimental"
       ],
       "x-values": {
@@ -61,7 +62,8 @@
         "routes": "route next hops of a device and VRF; with ips (prefixes): which devices hold an exact, more specific or covering route for each, network-wide",
         "igp_neighbors": "OSPF adjacencies",
         "bgp_families": "the BGP address families a network runs, read from config: device counts by family and OS; name = a family lists its devices",
-        "security_rules_experimental": "rule and object counts of Forward's experimental security rules model"
+        "security_rules": "rule and object counts of Forward's security rules model (experimental before 26.12)",
+        "security_rules_experimental": "old name of security_rules"
       }
     },
     "device": {
@@ -104,7 +106,7 @@
     "vendor": {
       "type": "string",
       "minLength": 1,
-      "description": "kinds devices and security_rules_experimental: only this vendor (Forward's vendor name, case-insensitive, such as FORTINET or CISCO)"
+      "description": "kinds devices and security_rules: only this vendor (Forward's vendor name, case-insensitive, such as FORTINET or CISCO)"
     }
   }
 }

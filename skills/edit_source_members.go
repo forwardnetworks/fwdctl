@@ -8,10 +8,10 @@ import (
 	"sort"
 	"strings"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	"github.com/forwardnetworks/forward-go-sdk/domain"
 
-	"github.com/forwardnetworks/fwdctl/fwd"
 	"github.com/forwardnetworks/fwdctl/result"
+	"github.com/forwardnetworks/fwdctl/session"
 )
 
 var accountIDRe = regexp.MustCompile(`^\d{12}$`)
@@ -39,7 +39,7 @@ func hasMemberEdit(raw json.RawMessage) bool {
 }
 
 // roleNameOf is the role a setup's member accounts share: the part after "role/" of every entry's role ARN. A setup whose entries disagree has no single role to give a new account.
-func roleNameOf(infos []forward.AWSAssumeRoleInfo) (string, error) {
+func roleNameOf(infos []domain.AWSAssumeRoleInfo) (string, error) {
 	names := map[string]bool{}
 	for _, x := range infos {
 		if i := strings.Index(x.RoleARN, ":role/"); i >= 0 {
@@ -55,7 +55,7 @@ func roleNameOf(infos []forward.AWSAssumeRoleInfo) (string, error) {
 	return "", nil
 }
 
-func planMembers(ctx context.Context, s *fwd.Session, in editSourceInput, a *forward.CloudAccount) (*networkPlan, error) {
+func planMembers(ctx context.Context, s session.Session, in editSourceInput, a *domain.CloudAccount) (*networkPlan, error) {
 	var def memberDef
 	var all map[string]json.RawMessage
 	_ = json.Unmarshal(in.Definition, &all)
@@ -98,7 +98,7 @@ func planMembers(ctx context.Context, s *fwd.Session, in editSourceInput, a *for
 				return nil, fmt.Errorf("%w: accounts_external_ids needs the values: secret_file (a mode-600 JSON file {\"<account id>\": \"<external id>\" or null to clear}) or secret_env", ErrInvalidInput)
 			}
 		} else {
-			sec, err := fwd.ReadSecret(in.SecretFile, in.SecretEnv)
+			sec, err := s.ReadSecret(in.SecretFile, in.SecretEnv)
 			if err != nil {
 				return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
 			}
@@ -130,7 +130,7 @@ func planMembers(ctx context.Context, s *fwd.Session, in editSourceInput, a *for
 		if len(def.Add) == 0 && !def.AddNewly {
 			return nil, nil
 		}
-		d, _, err := s.Client.CloudAccounts.NewlyDiscovered(ctx, in.NetworkID)
+		d, _, err := s.API().CloudAccounts.NewlyDiscovered(ctx, in.NetworkID)
 		if err != nil {
 			return nil, err
 		}
@@ -141,8 +141,8 @@ func planMembers(ctx context.Context, s *fwd.Session, in editSourceInput, a *for
 		return out, nil
 	}
 	// compose builds the full member list from an account as it is NOW: the listed changes applied, everything else exactly as it was.
-	compose := func(cur forward.CloudAccount, disc map[string]string) ([]forward.AWSAssumeRoleInfo, map[string]any, error) {
-		infos := append([]forward.AWSAssumeRoleInfo(nil), cur.AssumeRoleInfos...)
+	compose := func(cur domain.CloudAccount, disc map[string]string) ([]domain.AWSAssumeRoleInfo, map[string]any, error) {
+		infos := append([]domain.AWSAssumeRoleInfo(nil), cur.AssumeRoleInfos...)
 		index := map[string]int{}
 		for i, x := range infos {
 			index[x.AccountID] = i
@@ -193,7 +193,7 @@ func planMembers(ctx context.Context, s *fwd.Session, in editSourceInput, a *for
 				if !newly {
 					return nil, nil, fmt.Errorf("%w: %s is not newly discovered for %q (the accounts the latest snapshot saw that the setup does not list)", ErrInvalidInput, id, in.Name)
 				}
-				infos = append(infos, forward.AWSAssumeRoleInfo{AccountID: id, AccountName: name, RoleARN: "arn:aws:iam::" + id + ":role/" + role, Enabled: true})
+				infos = append(infos, domain.AWSAssumeRoleInfo{AccountID: id, AccountName: name, RoleARN: "arn:aws:iam::" + id + ":role/" + role, Enabled: true})
 				index[id] = len(infos) - 1
 				added = append(added, id)
 			}
@@ -262,11 +262,11 @@ func planMembers(ctx context.Context, s *fwd.Session, in editSourceInput, a *for
 		undo:   "external ids: set them back with accounts_external_ids (the previous values are not kept here: keep the old values file); added accounts: accounts_enabled false, or remove them in the UI",
 		limits: limits,
 		do: func(ctx context.Context) error {
-			l, _, err := s.Client.CloudAccounts.List(ctx, in.NetworkID)
+			l, _, err := s.API().CloudAccounts.List(ctx, in.NetworkID)
 			if err != nil {
 				return err
 			}
-			var cur *forward.CloudAccount
+			var cur *domain.CloudAccount
 			for i := range l {
 				if l[i].Name == in.Name {
 					cur = &l[i]
@@ -283,16 +283,16 @@ func planMembers(ctx context.Context, s *fwd.Session, in editSourceInput, a *for
 			if err != nil {
 				return err
 			}
-			_, _, err = s.Client.CloudAccounts.Patch(ctx, in.NetworkID, in.Name, forward.CloudAccountPatch{Type: cur.Type, AssumeRoleInfos: &fresh})
+			_, _, err = s.API().CloudAccounts.Patch(ctx, in.NetworkID, in.Name, domain.CloudAccountPatch{Type: cur.Type, AssumeRoleInfos: &fresh})
 			return err
 		},
 		verify: func(ctx context.Context) (bool, any, error) {
-			l, _, e := s.Client.CloudAccounts.List(ctx, in.NetworkID)
+			l, _, e := s.API().CloudAccounts.List(ctx, in.NetworkID)
 			for _, x := range l {
 				if x.Name != in.Name {
 					continue
 				}
-				got := map[string]forward.AWSAssumeRoleInfo{}
+				got := map[string]domain.AWSAssumeRoleInfo{}
 				for _, m := range x.AssumeRoleInfos {
 					got[m.AccountID] = m
 				}

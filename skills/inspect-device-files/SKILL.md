@@ -35,11 +35,12 @@ What each input means, and what to read before relying on a result: `fwdctl run 
      another file. It is never "not configured".
    - Unknown device or file, or an empty file: **unknown**, with the reason.
 4. Secret values after keywords such as `password`, `secret`, `community`, `key` are replaced with `<redacted>` on a
-   best-effort basis; the limits say how many lines changed. `no_redact` turns it off.
+   best-effort basis; the limits say how many lines changed. `no_redact` turns it off. An SNMPv3 group line (`snmp-server group`)
+   holds no secret and is kept whole, so its `access` list shows; user lines keep their passwords hidden.
 
 ## Evidence
 
-One `config` item: device, file, total lines, and the lines or hits with their line numbers.
+One `config` item: device, file, total lines, and the lines or hits with their line numbers. Every hit has `line` and `text` (a search across files adds `file`; a search of one file adds `context`).
 
 ## Output
 

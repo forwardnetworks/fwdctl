@@ -17,9 +17,12 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
 
+	"github.com/forwardnetworks/fwdctl/cliport"
 	"github.com/forwardnetworks/fwdctl/fwd"
+	"github.com/forwardnetworks/fwdctl/osfiles"
 	"github.com/forwardnetworks/fwdctl/result"
 )
 
@@ -37,24 +40,11 @@ var exitFor = map[result.Status]int{result.OK: 0, result.Failed: 1, result.Unkno
 // requestTimeout, when set (by nqe run --timeout), is how long one HTTP call may take; it replaces the default 120s that otherwise ends a long synchronous query.
 var requestTimeout time.Duration
 
+// init gives the NQE commands their files: this file is the composition root, so it is the one that knows the operating system's.
+func init() { nqeFiles = osfiles.New() }
+
 func main() {
-	a := &app{in: os.Stdin, out: os.Stdout, err: os.Stderr, session: func() (*fwd.Session, error) {
-		cfg := fwd.ConfigFromEnv()
-		guardFromEnv(&cfg)
-		if requestTimeout > 0 {
-			cfg.Timeout = requestTimeout
-		}
-		sess, err := fwd.NewSession(cfg)
-		if err != nil {
-			return nil, err
-		}
-		if sc, ok := fwd.SupportConfigFromEnv(cfg); ok {
-			if sup, serr := fwd.NewSession(sc); serr == nil {
-				sess.Support = sup
-			}
-		}
-		return sess, nil
-	}}
+	a := &app{in: os.Stdin, out: os.Stdout, err: os.Stderr, session: sessions(openSession)}
 	code := a.execute(os.Args[1:])
 	updateNotice(a.top, os.Stderr)
 	os.Exit(code)
@@ -62,7 +52,55 @@ func main() {
 
 // run is the entry the tests use: the same command tree with its input, output and session injected.
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer, session func() (*fwd.Session, error)) int {
-	return (&app{in: stdin, out: stdout, err: stderr, session: session}).execute(args)
+	return (&app{in: stdin, out: stdout, err: stderr, session: sessions(session)}).execute(args)
+}
+
+// openSession builds the session every command uses, from the environment and with the host's guards. It is the only place one is built.
+func openSession() (*fwd.Session, error) {
+	cfg := fwd.ConfigFromEnv()
+	cfg.Host = osfiles.NewHost() // before SupportConfigFromEnv copies the config: the support session gets the host too
+	guardFromEnv(&cfg)
+	if requestTimeout > 0 {
+		cfg.Timeout = requestTimeout
+	}
+	sess, err := fwd.NewSession(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if sc, ok := fwd.SupportConfigFromEnv(cfg); ok {
+		if sup, serr := fwd.NewSession(sc); serr == nil {
+			sess.Support = sup
+		}
+	}
+	return sess, nil
+}
+
+// sessions gives the commands the session through their port. A failure is a nil interface, never a nil *fwd.Session held in one, which a
+// command could not tell from a session.
+func sessions(open func() (*fwd.Session, error)) func() (cliport.Session, error) {
+	if open == nil {
+		return nil
+	}
+	return func() (cliport.Session, error) {
+		s, err := open()
+		if err != nil || s == nil {
+			return nil, err
+		}
+		return s, nil
+	}
+}
+
+// guardFromEnv sets the session guards from FWDCTL_READONLY, FWDCTL_FORCE_REDACT and FWDCTL_ALLOW_NETWORKS.
+func guardFromEnv(cfg *fwd.Config) {
+	if envOn("FWDCTL_READONLY") {
+		cfg.ReadOnly = true
+	}
+	if envOn("FWDCTL_FORCE_REDACT") {
+		cfg.ForceRedact = true
+	}
+	if v, ok := os.LookupEnv("FWDCTL_ALLOW_NETWORKS"); ok {
+		cfg.AllowNetworks = strings.Split(v, ",") // set but empty is [""]: NewSession refuses it rather than allowing every network
+	}
 }
 
 // exitCode is a command's exit status, returned as an error so cobra unwinds to execute.
