@@ -38,7 +38,7 @@ holds the number of edits and, in the evidence, the exact edit and the override 
 The links to add are checked against the snapshot with the same derivation as `inspect-topology` (`ports_exist`): an `add_present` or
 `add_absent` naming a device or interface the snapshot does not have is **refused** (status failed, nothing sent, dry run or applied)
 unless `force: true`. The dry run also notes an `add_present` link that is already discovered and an `add_absent` link that is not in
-the topology. If the snapshot's model could not be read, the limits say the ports were not checked and nothing is blocked.
+the topology. If the snapshot's model could not be read, the limits say the ports were not checked and nothing is blocked. A device that NQE `network.devices` does not list (a cloud gateway) is looked up in Forward's per-device interface list before it is called missing; if that read fails, the limits say the port was not checked.
 
 ## Procedure
 

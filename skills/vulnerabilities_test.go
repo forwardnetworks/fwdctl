@@ -199,7 +199,52 @@ func nqeDeviceRoutes(summary []map[string]any, detail []map[string]any) map[stri
 const devIn = `{"network_id":"n1","device":"atl-core-pe01"`
 
 func drow(cve, sev string, kev bool) map[string]any {
-	return map[string]any{"CVE": cve, "Basis": "PLATFORM", "Severity": sev, "KnownExploit": kev, "Description": "d"}
+	return map[string]any{"CVE": cve, "Basis": "PLATFORM", "KnownExploit": kev, "Vendors": []any{vinfo(true, sev, "d")}}
+}
+
+// vinfo is one vendor advisory of a CVE; own marks the advisory of the device's vendor.
+func vinfo(own bool, sev, desc string) map[string]any {
+	return map[string]any{"own": own, "severity": sev, "description": desc}
+}
+
+// Forward deprecated Cve.severity and Cve.description: the vendor advisory carries them.
+func TestVulnerabilitiesDeviceViewSendsNoDeprecatedField(t *testing.T) {
+	needsCorpora(t)
+	routes := nqeDeviceRoutes([]map[string]any{{"Device": "x", "Findings": 2, "Vulnerable": 1}}, []map[string]any{drow("CVE-1", "LOW", false)})
+	_, srv := vuln(t, routes, devIn+"}")
+	sent := 0
+	for _, c := range srv.Calls() {
+		if q, _ := c.Body["query"].(string); c.Path == "/api/nqe" {
+			sent++
+			for _, n := range nqelint.DeprecationNotes(nqelint.Lint(q)) {
+				t.Error(n)
+			}
+		}
+	}
+	if sent != 2 {
+		t.Fatalf("want the summary and the detail query, got %d", sent)
+	}
+}
+
+func TestVulnerabilitiesDeviceSeverityIsTheDeviceVendorsElseTheWorst(t *testing.T) {
+	row := func(cve string, v ...any) map[string]any {
+		return map[string]any{"CVE": cve, "Basis": "PLATFORM", "KnownExploit": false, "Vendors": v}
+	}
+	routes := nqeDeviceRoutes([]map[string]any{{"Device": "x", "Findings": 3, "Vulnerable": 3}}, []map[string]any{
+		row("CVE-OWN", vinfo(false, "CRITICAL", "other"), vinfo(true, "LOW", "mine")),
+		row("CVE-OTHER", vinfo(false, "MEDIUM", "m"), vinfo(false, "HIGH", "h")),
+		row("CVE-NONE"),
+	})
+	r, _ := vuln(t, routes, devIn+"}")
+	if !strings.Contains(r.Finding, "worst: CVE-OTHER (HIGH), CVE-OWN (LOW), CVE-NONE (NONE)") {
+		t.Fatalf("got %s", r.Finding)
+	}
+	b, _ := json.Marshal(r.Evidence)
+	for _, want := range []string{`"mine"`, `"h"`} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("want description %s in %s", want, b)
+		}
+	}
 }
 
 func TestVulnerabilitiesADeviceWithFindingsIsFailedWithTheWorstFirst(t *testing.T) {

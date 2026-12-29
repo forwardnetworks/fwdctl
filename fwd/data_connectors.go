@@ -3,7 +3,7 @@ package fwd
 import (
 	"context"
 
-	"github.com/forwardnetworks/forward-go-sdk/ports"
+	"github.com/forwardnetworks/forward-go-sdk/v26/ports"
 )
 
 // DataConnectors lists a network's data connectors (per-network HTTP sources the Collector polls each collection, stored as network.dataConnectors).

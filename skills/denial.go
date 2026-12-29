@@ -5,7 +5,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/forwardnetworks/forward-go-sdk/ports"
+	"github.com/forwardnetworks/forward-go-sdk/v26/ports"
 
 	"github.com/forwardnetworks/fwdctl/knowledge"
 	"github.com/forwardnetworks/fwdctl/result"

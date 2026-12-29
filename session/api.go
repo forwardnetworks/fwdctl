@@ -1,6 +1,6 @@
 package session
 
-import "github.com/forwardnetworks/forward-go-sdk/ports"
+import "github.com/forwardnetworks/forward-go-sdk/v26/ports"
 
 // API is the SDK services the skills and the command line call, each typed with the SDK's own interface. A service the client does not have is held as it is, so a call on it answers as the SDK does.
 type API struct {

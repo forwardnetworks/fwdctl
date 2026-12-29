@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/forwardnetworks/forward-go-sdk/ports"
+	"github.com/forwardnetworks/forward-go-sdk/v26/ports"
 )
 
 // FileDiff is one device's changed files between two snapshots.

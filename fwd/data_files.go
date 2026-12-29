@@ -4,7 +4,7 @@ import (
 	"context"
 	"io"
 
-	"github.com/forwardnetworks/forward-go-sdk/ports"
+	"github.com/forwardnetworks/forward-go-sdk/v26/ports"
 )
 
 // DataFiles lists the organization's data files (uploaded datasets a network's queries can join, as network.extensions.<nqeName>).

@@ -40,6 +40,7 @@ func exportLibrary() map[string]fwdtest.Handler {
 }
 
 func TestExportWritesAFolderTreeThatMirrorsTheLibraryWithAManifest(t *testing.T) {
+	needsNQETools(t)
 	out := filepath.Join(t.TempDir(), "tree")
 	zipPath := filepath.Join(t.TempDir(), "x.zip")
 	code, _, errb := call(t, []string{"nqe", "export", "--query-id", "Q_entry", "--out", out, "--zip", zipPath}, "", exportLibrary())
@@ -84,6 +85,7 @@ func TestExportWritesAFolderTreeThatMirrorsTheLibraryWithAManifest(t *testing.T)
 }
 
 func TestExportRefusesANonEmptyDirectoryAnUnusedOverrideAndAMissingModule(t *testing.T) {
+	needsNQETools(t)
 	full := t.TempDir()
 	os.WriteFile(filepath.Join(full, "keep.txt"), []byte("x"), 0o644)
 	if code, _, errb := call(t, []string{"nqe", "export", "--path", "/Lib/Entry", "--out", full}, "", exportLibrary()); code != 64 || !strings.Contains(errb, "not empty") {
@@ -110,6 +112,7 @@ func TestExportRefusesANonEmptyDirectoryAnUnusedOverrideAndAMissingModule(t *tes
 }
 
 func TestExportAnOverrideReplacesAModuleAndIsRecordedInTheManifest(t *testing.T) {
+	needsNQETools(t)
 	over := writeFile(t, `export shape(x: String) = x + "1";`)
 	out := filepath.Join(t.TempDir(), "tree")
 	if code, _, errb := call(t, []string{"nqe", "export", "--path", "/Lib/Entry", "--out", out, "--override", "/Lib/Sub/Shapes=" + over}, "", exportLibrary()); code != 0 {
@@ -151,6 +154,7 @@ func exportedTree(t *testing.T) string {
 }
 
 func TestPackTurnsAnExportedTreeIntoTheEditInputAndReportsWhatChanged(t *testing.T) {
+	needsNQETools(t)
 	tree := exportedTree(t)
 	os.WriteFile(filepath.Join(tree, "Lib/Sub/Shapes.nqe"), []byte(`export shape(x: String) = x + "2";`), 0o644) // edited
 	os.WriteFile(filepath.Join(tree, "Lib/Sub/Extra.nqe"), []byte(`export extra(x: String) = x;`), 0o644)        // new
@@ -174,6 +178,7 @@ func TestPackTurnsAnExportedTreeIntoTheEditInputAndReportsWhatChanged(t *testing
 }
 
 func TestPackChangedOnlySendsJustTheEditedFilesAndNeedsAManifest(t *testing.T) {
+	needsNQETools(t)
 	tree := exportedTree(t)
 	os.WriteFile(filepath.Join(tree, "Lib/Sub/Shapes.nqe"), []byte(`export shape(x: String) = x + "2";`), 0o644)
 	in, _, code := packJSON(t, tree, "--changed-only")
@@ -191,6 +196,7 @@ func TestPackChangedOnlySendsJustTheEditedFilesAndNeedsAManifest(t *testing.T) {
 }
 
 func TestPackRefusesWhatItCannotPackSafely(t *testing.T) {
+	needsNQETools(t)
 	if _, errb, code := packJSON(t, filepath.Join(t.TempDir(), "nope")); code != 64 || !strings.Contains(errb, "not a directory") {
 		t.Errorf("%d %s", code, errb)
 	}
@@ -237,6 +243,7 @@ func TestUIPackageBytesMatchTheProtoSchemaByHand(t *testing.T) {
 }
 
 func TestExportUIZipIsTheForwardImportFormatAndPackReadsItBack(t *testing.T) {
+	needsNQETools(t)
 	out := filepath.Join(t.TempDir(), "tree")
 	uiZip := filepath.Join(t.TempDir(), "ui.zip")
 	treeZip := filepath.Join(t.TempDir(), "tree.zip")

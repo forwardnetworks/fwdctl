@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/forwardnetworks/forward-go-sdk/ports"
+	"github.com/forwardnetworks/forward-go-sdk/v26/ports"
 )
 
 // fakeClock advances only when the wait sleeps, so a two-hour wait runs instantly.

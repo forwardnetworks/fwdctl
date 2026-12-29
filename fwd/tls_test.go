@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/forwardnetworks/forward-go-sdk/ports"
+	"github.com/forwardnetworks/forward-go-sdk/v26/ports"
 )
 
 // selfSigned is a TLS server with a certificate no system root trusts, like a self-signed Forward.

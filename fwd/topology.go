@@ -3,7 +3,7 @@ package fwd
 import (
 	"context"
 
-	"github.com/forwardnetworks/forward-go-sdk/ports"
+	"github.com/forwardnetworks/forward-go-sdk/v26/ports"
 )
 
 // Links lists a snapshot's physical links as port pairs (each port is "<device> <interface>").

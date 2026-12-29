@@ -35,7 +35,7 @@ What each input means, and the fields per object and action: `fwdctl run inspect
 ## Procedure
 
 1. Resolve the snapshot; it must be processed. Otherwise `unknown`.
-2. Read the CVEs for the chosen view. Severity is the NVD rating of the best CVSS score; a CVE with no score is NONE.
+2. Read the CVEs for the chosen view. Severity is the NVD rating of the best CVSS score; a CVE with no score is NONE. In the `device` view the severity and description are those of the device vendor's own advisory, or of the worst other advisory when that vendor has none (Forward deprecated the per-CVE fields). `min_severity` there filters on that severity, so it can hide a CVE that another vendor rates higher.
 3. Decide:
    - Any device with an **exposed** result (after the filters): **failed**. The finding names the worst CVEs and how many
      devices are exposed.

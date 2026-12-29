@@ -11,6 +11,7 @@ import (
 
 // context schema uses a login when there is one and works without: a failed login must reach the skill as no session at all.
 func TestContextSchemaWithoutALoginReadsTheBuiltInModel(t *testing.T) {
+	needsDataModel(t)
 	var out, errb bytes.Buffer
 	noLogin := func() (*fwd.Session, error) { return nil, errors.New("FORWARD_URL is required") }
 	code := run([]string{"context", "schema", "vrf"}, strings.NewReader(""), &out, &errb, noLogin)

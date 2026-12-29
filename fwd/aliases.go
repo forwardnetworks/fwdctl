@@ -3,7 +3,7 @@ package fwd
 import (
 	"context"
 
-	"github.com/forwardnetworks/forward-go-sdk/ports"
+	"github.com/forwardnetworks/forward-go-sdk/v26/ports"
 )
 
 // Alias reads one alias active at a snapshot; nil with no error means none is active under that name.

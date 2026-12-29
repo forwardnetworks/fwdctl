@@ -29,6 +29,7 @@ func TestEscapeRawControlsInStrings(t *testing.T) {
 }
 
 func TestLintSchemaFileFlagRefusals(t *testing.T) {
+	needsNQETools(t)
 	t.Cleanup(nqelint.ResetOrgSchema) // the schema is process-wide: never leave a test file's schema in place for the next test
 	dir := t.TempDir()
 	q := filepath.Join(dir, "q.nqe")

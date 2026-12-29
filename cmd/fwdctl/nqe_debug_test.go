@@ -133,6 +133,7 @@ func TestNqeExplainFileDiscardsTheDraftWhenTheExplainFailsAndNamesItWhenTheDisca
 }
 
 func TestNqeExplainFileSaysUpFrontWhichParametersAreMissing(t *testing.T) {
+	needsNQETools(t)
 	file := t.TempDir() + "/q.nqe"
 	src := "@query\nexport q(Device_Name: String) = foreach d in network.devices where d.name == Device_Name select {n: d.name};"
 	if err := os.WriteFile(file, []byte(src), 0o600); err != nil {

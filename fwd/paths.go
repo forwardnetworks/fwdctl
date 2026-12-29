@@ -3,7 +3,7 @@ package fwd
 import (
 	"context"
 
-	"github.com/forwardnetworks/forward-go-sdk/ports"
+	"github.com/forwardnetworks/forward-go-sdk/v26/ports"
 )
 
 // Path search is bounded by default: at most DefaultMaxResults paths and DefaultMaxSeconds of server time.

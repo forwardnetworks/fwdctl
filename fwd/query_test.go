@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/forwardnetworks/forward-go-sdk/ports"
+	"github.com/forwardnetworks/forward-go-sdk/v26/ports"
 )
 
 func TestAnnotateDiagnosticsShowsTheImportLineAndSaysWhatInvalidModulePathLeavesOut(t *testing.T) {

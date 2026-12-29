@@ -49,8 +49,8 @@ builtin table, the worked-example corpus, the starter-query templates and the au
 included only in the official release binaries. The packages are present as stubs with the same shape and nothing inside, so a binary built from this
 source compiles and runs every skill and command, but:
 
-- `fwdctl nqe lint`, `nqe fmt`, `nqe lsp`, `nqe complete` and `nqe hover` report that the authoring tools are not in this build (a lint answer carries a warning, never a silent pass);
-- `fwdctl context schema` and `context nqe` return nothing, `nqe template` prints nothing, and schema hints are absent;
+- `fwdctl nqe lint`, `nqe params`, `nqe features`, `nqe complete`, `nqe hover` and `nqe template` say the query was not checked and exit 2 (unknown, never a pass), with nothing on stdout; `nqe fmt`, `nqe lsp`, `nqe bundle`, `nqe export` and `nqe pack` fail and say why;
+- `fwdctl context schema` and `context nqe` have no built-in model or examples to answer from, and schema hints are absent;
 - the synthetic-device row check reports that it was not done.
 
 Use a release binary (the install script, or `brew install` once the tap is published) when you want those. `fwdctl nqe run`, `validate-nqe-query` and every

@@ -265,6 +265,7 @@ func TestNQEParamsTakeTypedJSONAndFileThenFlags(t *testing.T) {
 
 // nqe params prints a parameters file from the declared @query signature: one entry per parameter with an example of its type; the types go to stderr so stdout stays valid JSON.
 func TestNQEParamsPrintsASkeletonFromTheDeclaredSignature(t *testing.T) {
+	needsNQETools(t)
 	dir := t.TempDir()
 	f := dir + "/q.nqe"
 	src := "@query\nq(site: String, limit: Integer, strict: Bool, names: List<String>, opts: {a: String, b: Integer}) =\nforeach d in network.devices\nselect { n: d.name };\n"
@@ -296,6 +297,7 @@ func TestNQEParamsPrintsASkeletonFromTheDeclaredSignature(t *testing.T) {
 }
 
 func TestNQEParamsHandlesNoSignatureAndBadInput(t *testing.T) {
+	needsNQETools(t)
 	dir := t.TempDir()
 	plain := dir + "/plain.nqe"
 	os.WriteFile(plain, []byte("foreach d in network.devices\nselect { n: d.name }\n"), 0o644)

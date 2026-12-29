@@ -4,7 +4,7 @@ import (
 	"context"
 	"sort"
 
-	"github.com/forwardnetworks/forward-go-sdk/ports"
+	"github.com/forwardnetworks/forward-go-sdk/v26/ports"
 )
 
 // DeviceTags lists the network's tag definitions with the devices that carry each.

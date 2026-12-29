@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/forwardnetworks/forward-go-sdk/domain"
+	"github.com/forwardnetworks/forward-go-sdk/v26/domain"
 
 	"github.com/forwardnetworks/fwdctl/modelport"
 	"github.com/forwardnetworks/fwdctl/result"
@@ -447,7 +447,12 @@ func draftChangeSet(ctx context.Context, s session.Session, raw json.RawMessage)
 	ch.After = map[string]any{"change_set_id": csID, "name": in.Name}
 	ch.Undo = fmt.Sprintf("delete change set %s (nothing reaches a device)", csID)
 	changes := []result.Change{ch}
+	var secrets []string // what a message about these commands must not repeat
+	for _, d := range in.Devices {
+		secrets = append(secrets, secretWords(d.Commands+"\n"+d.Config)...)
+	}
 	rollback := func(why string, detail map[string]any) (result.Result, error) {
+		why = maskMessage(why, secrets)
 		// the draft goes even when the caller's time is up: that may be why we are here
 		dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), draftCleanupTime)
 		defer cancel()
@@ -456,7 +461,7 @@ func draftChangeSet(ctx context.Context, s session.Session, raw json.RawMessage)
 		limits := []string{why}
 		if derr != nil {
 			finding = fmt.Sprintf("The change failed and its draft, change set %s, could NOT be deleted: %s", csID, why)
-			limits = append(limits, fmt.Sprintf("the draft %s could NOT be deleted and still exists: %v", csID, derr))
+			limits = append(limits, maskMessage(fmt.Sprintf("the draft %s could NOT be deleted and still exists: %v", csID, derr), secrets))
 		} else {
 			changes = append(changes, result.Change{Action: "delete_change_set", Target: "change set " + csID, Applied: true, Reversible: false})
 		}
@@ -477,7 +482,7 @@ func draftChangeSet(ctx context.Context, s session.Session, raw json.RawMessage)
 		}
 		if len(errs) > 0 {
 			for i := range errs { // the parser's message can repeat the line
-				errs[i].ErrorMsg, _ = redact(errs[i].ErrorMsg)
+				errs[i].ErrorMsg = maskMessage(errs[i].ErrorMsg, secrets)
 			}
 			rows := make([]map[string]any, 0, len(errs))
 			lines := strings.Split(d.Commands, "\n")
@@ -619,7 +624,7 @@ func draftChangeSet(ctx context.Context, s session.Session, raw json.RawMessage)
 		if err != nil || p == nil {
 			why := "no predicted snapshot was returned"
 			if err != nil {
-				why = err.Error()
+				why = maskMessage(err.Error(), secrets)
 			}
 			limits = append(limits, "the change set was created and staged but the prediction did not finish: "+why)
 			switch {

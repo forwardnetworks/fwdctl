@@ -12,6 +12,7 @@ import (
 // A host that keeps its session in a *fwd.Session variable and has no login passes a nil pointer. Through the port that is not a nil interface,
 // and it must answer exactly as no session at all does: the same built-in model and the same note.
 func TestContextSchemaWithANilSessionPointerAnswersAsWithNoSession(t *testing.T) {
+	needsDataModel(t)
 	source := func(out map[string]any, err error) string {
 		if err != nil {
 			t.Fatal(err)

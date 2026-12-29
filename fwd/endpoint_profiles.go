@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 
-	"github.com/forwardnetworks/forward-go-sdk/ports"
+	"github.com/forwardnetworks/forward-go-sdk/v26/ports"
 )
 
 // ErrProfileInUse is Forward's refusal to delete an endpoint profile that an endpoint in any of the organization's networks still uses.

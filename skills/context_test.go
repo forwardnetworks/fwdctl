@@ -14,6 +14,7 @@ import (
 const fakeLiveSchema = `{"type":"Record","name":"Network","fields":[{"name":"devices","type":{"type":"Bag","keyFields":["name"],"itemType":{"type":"Record","name":"Device","fields":[{"name":"liveOnlyField","type":{"type":"String"},"docString":"present only in this org's live schema"}]}}}]}`
 
 func TestContextSchemaFallsBackToStaticWithNoSession(t *testing.T) {
+	needsDataModel(t)
 	out, err := skills.Context(context.Background(), "schema", "vrf", 3, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -25,6 +26,7 @@ func TestContextSchemaFallsBackToStaticWithNoSession(t *testing.T) {
 }
 
 func TestContextSchemaUsesLiveWhenSessionCanReadIt(t *testing.T) {
+	needsDataModel(t)
 	sess, _ := fwdtest.New(t, map[string]fwdtest.Handler{
 		"GET /api/nqe/schema": func(*http.Request, []byte) (int, any) {
 			return 200, []byte(fakeLiveSchema)
@@ -45,6 +47,7 @@ func TestContextSchemaUsesLiveWhenSessionCanReadIt(t *testing.T) {
 }
 
 func TestContextSchemaFallsBackWhenTheLiveReadFails(t *testing.T) {
+	needsDataModel(t)
 	sess, _ := fwdtest.New(t, map[string]fwdtest.Handler{
 		"GET /api/nqe/schema": func(*http.Request, []byte) (int, any) {
 			return 403, map[string]any{"message": "Missing permission: OrgOperation.VIEW_NQE_LIBRARY"}
@@ -62,6 +65,7 @@ func TestContextSchemaFallsBackWhenTheLiveReadFails(t *testing.T) {
 
 // A record-typed match is expanded one level: the field names and types inside it, so an author does not learn that a scope or rulebase has no `name` from a compile error.
 func TestContextSchemaExpandsARecordOneLevel(t *testing.T) {
+	needsDataModel(t)
 	out, err := skills.Context(context.Background(), "schema", "securityPolicy.scopes.rulebases.rules", 3, nil)
 	if err != nil {
 		t.Fatal(err)

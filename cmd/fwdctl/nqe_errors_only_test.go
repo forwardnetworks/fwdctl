@@ -9,6 +9,7 @@ import (
 
 // --errors-only drops warnings from the report and leaves the verdict and exit status alone.
 func TestLintErrorsOnlyDropsWarnings(t *testing.T) {
+	needsNQETools(t)
 	src := "foreach d in network.devices\nlet unused = 1\nselect {n: d.name, x: d.nosuchfield}\n"
 	count := func(args ...string) (errs, warns, code int) {
 		var out, serr bytes.Buffer

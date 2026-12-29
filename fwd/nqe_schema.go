@@ -6,7 +6,7 @@ import (
 
 	"github.com/forwardnetworks/fwdctl/session"
 
-	"github.com/forwardnetworks/forward-go-sdk/ports"
+	"github.com/forwardnetworks/forward-go-sdk/v26/ports"
 )
 
 // NQESchema reads the live NQE data model as this organization sees it: filtered by its feature settings and license tier, and with

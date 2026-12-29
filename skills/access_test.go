@@ -158,6 +158,7 @@ func TestEditAccessRefusesWhatForwardRefusesAndConfirmsWhatCannotBeUndone(t *tes
 }
 
 func TestAnySkillsPermissionDenialIsExplainedNotAnError(t *testing.T) {
+	needsReleaseTables(t)
 	routes := cfgRoutes(map[string]any{"advanced_reachability_analysis": "ON_DEMAND"}, map[string]any{}, map[string]any{}, map[string]any{}, map[string]any{"advanced_reachability_analysis": "ON_DEMAND"})
 	routes["PUT /api/config/advanced_reachability_analysis"] = fwdtest.Const(403, map[string]any{"message": "Missing permission: OrgOperation.MANAGE_ORG_SETTINGS"})
 	r, _ := mustRun(t, "edit-org-property", routes, `{"property":"ADVANCED_REACHABILITY_ANALYSIS","value":"ASYNC","apply":true}`)

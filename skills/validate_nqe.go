@@ -8,7 +8,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/forwardnetworks/forward-go-sdk/domain"
+	"github.com/forwardnetworks/forward-go-sdk/v26/domain"
 
 	"github.com/forwardnetworks/fwdctl/model"
 	"github.com/forwardnetworks/fwdctl/modelport"
@@ -170,8 +170,9 @@ func validateNQEQuery(ctx context.Context, s session.Session, raw json.RawMessag
 		}
 		if !nqelint.CorporaPresent() {
 			limits = append(limits, "the synthetic-device row check was NOT done: it needs the NQE data model, which this build does not carry (an official release build does); the query was only run")
+		} else {
+			limits = append(limits, "checked as the connections of a "+in.SyntheticKind+" node: this runs the unsaved source on the snapshot and checks its row type offline; Forward's own compute (which also catches a bad site name or empty subnets with discovery none) needs the query committed to the library")
 		}
-		limits = append(limits, "checked as the connections of a "+in.SyntheticKind+" node: this runs the unsaved source on the snapshot and checks its row type offline; Forward's own compute (which also catches a bad site name or empty subnets with discovery none) needs the query committed to the library")
 		for _, d := range synth {
 			limits = append(limits, fmt.Sprintf("synthetic-device row problem at line %d: %s", d.Line, d.Message))
 		}

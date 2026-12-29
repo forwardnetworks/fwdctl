@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/forwardnetworks/forward-go-sdk/domain"
+	"github.com/forwardnetworks/forward-go-sdk/v26/domain"
 
 	"github.com/forwardnetworks/fwdctl/model"
 	"github.com/forwardnetworks/fwdctl/result"

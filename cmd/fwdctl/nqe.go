@@ -22,6 +22,12 @@ var nqeFiles nqeport.Files
 // and reports syntax errors with line and column, deprecated constructs with the replacement, and field and enum names the data
 // model does not have (with the closest real name). It does not type-check: validate-nqe-query asks Forward for that.
 func nqeTool(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if !nqeAvailable() && len(args) > 0 {
+		switch args[0] {
+		case "complete", "hover", "template":
+			return nqeMissing(stderr, "fwdctl nqe "+args[0])
+		}
+	}
 	if len(args) > 0 && args[0] == "fmt" {
 		return nqeFormat(args[1:], stdin, stdout, stderr)
 	}
@@ -43,6 +49,9 @@ func nqeTool(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) == 0 || args[0] != "lint" || len(args) > 2 {
 		fmt.Fprintln(stderr, "usage: fwdctl nqe lint [--modules DIR] [FILE|-] | fmt [-w] [--check] [FILE...] | lsp | complete FILE LINE COL | hover FILE LINE COL")
 		return usage
+	}
+	if !nqeAvailable() { // after the flags are taken out, so no spelling of the command gets a verdict
+		return nqeMissing(stderr, "fwdctl nqe lint")
 	}
 	var src []byte
 	var err error

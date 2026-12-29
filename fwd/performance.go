@@ -3,7 +3,7 @@ package fwd
 import (
 	"context"
 
-	"github.com/forwardnetworks/forward-go-sdk/ports"
+	"github.com/forwardnetworks/forward-go-sdk/v26/ports"
 )
 
 // Metric queries. Forward's enums are exact strings: device metrics CPU and MEMORY; interface metrics UTILIZATION, PACKET_LOSS

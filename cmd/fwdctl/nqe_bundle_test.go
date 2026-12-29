@@ -32,6 +32,7 @@ func writeFile(t *testing.T, content string) string {
 }
 
 func TestBundleAppliesAnOverrideOfTheEntryByIDAndByPathAndRefusesOneThatMatchedNothing(t *testing.T) {
+	needsNQETools(t)
 	over := writeFile(t, "foreach d in network.devices select {replaced: d.name}")
 	for name, args := range map[string][]string{
 		"by id":   {"nqe", "bundle", "--query-id", "Q_e", "--override", "/Team/Entry=" + over},

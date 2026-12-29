@@ -69,6 +69,9 @@ func nqeSynthesizeCmd(a *app, o nqeSynthOpts) int {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
 	}
+	if !nqeAvailable() {
+		return nqeMissing(stderr, "checking the generated query (it is not printed)")
+	}
 	diags := nqelint.Lint(out.Source)
 	more, err := nqelint.CheckSyntheticRows(out.Source, "internet")
 	if err != nil {

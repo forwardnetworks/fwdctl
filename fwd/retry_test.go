@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/forwardnetworks/forward-go-sdk/ports"
+	"github.com/forwardnetworks/forward-go-sdk/v26/ports"
 )
 
 // A write whose connection could not be obtained (dial error, TLS handshake timeout) sent nothing, so the session repeats it; before

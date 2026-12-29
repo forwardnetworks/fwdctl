@@ -2,6 +2,8 @@
 // API client; the official release binaries include them.
 package knowledge
 
+import "errors"
+
 // Example is one worked NQE example.
 type Example struct {
 	Description string  `json:"description"`
@@ -12,8 +14,10 @@ type Example struct {
 // Examples returns none in this build.
 func Examples() ([]Example, error) { return nil, nil }
 
-// Search returns none in this build.
-func Search(string, int) ([]Example, error) { return nil, nil }
+// Search fails in this build: an empty list would read as "no example matches".
+func Search(string, int) ([]Example, error) {
+	return nil, errors.New("knowledge: this build has no NQE examples (use an official fwdctl release binary)")
+}
 
 // AuthoringRef has nothing in this build: the authoring references are in the release binaries only.
 func AuthoringRef(string) (string, bool) { return "", false }

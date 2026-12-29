@@ -8,7 +8,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/forwardnetworks/forward-go-sdk/domain"
+	"github.com/forwardnetworks/forward-go-sdk/v26/domain"
 )
 
 // A webhook's address can be the secret itself: whoever has the address of a Slack or Teams incoming webhook can post. So nothing here shows more of it than where it goes.

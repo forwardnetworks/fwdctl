@@ -453,6 +453,9 @@ func (a *app) nqeFeatures() *cobra.Command {
 			"so a query using a field behind a flag checks clean. The Palo Alto and Fortinet security policy features (security-rules-panos and security-rules-fortios, org properties NQE_SECURITY_RULES_PANOS and NQE_SECURITY_RULES_FORTIOS) are released and on by default in Forward 26.12; through 26.11 they were EXPERIMENTAL and off by default, so on a 26.11 organization device.securityPolicy exists only where one of them is turned on (check with `nqe lint --org`). The 26.12 synthetic-device row types are behind l3-transit-network (L3TransitConnection), l2-switch-network (L2SwitchConnection and DeviceType.L2_SWITCH_NETWORK) and l2-bridge-network (L2BridgeConnection and DeviceType.L2_BRIDGE_NETWORK), all off by default in 26.12 (L3 transit networks are not released in 26.12). `nqe lint --org` reads the organization's own live schema and is the authority for one organization. " +
 			"Kinds: schema (fields and types), language (a function), runtime (storage and summaries: no effect on the checker).",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if !nqeAvailable() {
+				return a.exit(nqeMissing(a.err, "fwdctl nqe features"))
+			}
 			if err := a.applyNQEFeatures(cmd); err != nil {
 				return err
 			}
@@ -548,6 +551,9 @@ func (a *app) nqeParams() *cobra.Command {
 			if err != nil {
 				fmt.Fprintf(a.err, "error: %v\n", err)
 				return a.exit(64)
+			}
+			if !nqeAvailable() {
+				return a.exit(nqeMissing(a.err, "fwdctl nqe params"))
 			}
 			ps, err := nqelint.QueryParamSpecs(string(b))
 			if err != nil {

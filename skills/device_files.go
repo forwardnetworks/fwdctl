@@ -1,12 +1,13 @@
 package skills
 
 import (
-	"github.com/forwardnetworks/forward-go-sdk/domain"
+	"github.com/forwardnetworks/forward-go-sdk/v26/domain"
 
 	"context"
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/forwardnetworks/fwdctl/modelport"
@@ -410,4 +411,63 @@ func RedactText(b []byte) ([]byte, int) {
 		}
 	}
 	return []byte(strings.Join(lines, "\n")), n
+}
+
+// secretWords are the words of text that redact would hide, so that a message which repeats one without its keyword can be masked too.
+func secretWords(text string) []string {
+	word := func(w string) string { return strings.Trim(w, `"';,`) }
+	var out []string
+	for _, line := range strings.Split(text, "\n") {
+		red, ok := redact(line)
+		if !ok {
+			continue
+		}
+		kept := map[string]bool{}
+		for _, w := range strings.Fields(red) {
+			kept[word(w)] = true
+		}
+		for _, w := range strings.Fields(line) {
+			if w = word(w); w != "" && !kept[w] {
+				out = append(out, w)
+			}
+		}
+	}
+	return out
+}
+
+// maskWord replaces each occurrence of s that no letter or digit touches; one separator may bound two occurrences.
+func maskWord(msg, s string) string {
+	alnum := func(b byte) bool { return b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' }
+	if s == "" {
+		return msg
+	}
+	var out strings.Builder
+	done := 0
+	for from := 0; ; {
+		i := strings.Index(msg[from:], s)
+		if i < 0 {
+			break
+		}
+		i += from
+		end := i + len(s)
+		if i > 0 && alnum(msg[i-1]) || end < len(msg) && alnum(msg[end]) {
+			from = i + 1
+			continue
+		}
+		out.WriteString(msg[done:i] + "<redacted>")
+		done, from = end, end
+	}
+	return out.String() + msg[done:]
+}
+
+// maskMessage redacts a message about commands: by its own keywords, and every secret of those commands where it stands as a word.
+func maskMessage(msg string, secrets []string) string {
+	msg, _ = redact(msg)
+	// longest first, so a secret that starts another does not leave the rest of it behind
+	longest := slices.Clone(secrets)
+	slices.SortFunc(longest, func(a, b string) int { return len(b) - len(a) })
+	for _, s := range longest {
+		msg = maskWord(msg, s)
+	}
+	return msg
 }

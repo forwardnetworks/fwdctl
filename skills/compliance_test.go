@@ -3,7 +3,7 @@ package skills_test
 import (
 	"encoding/json"
 	"fmt"
-	"github.com/forwardnetworks/forward-go-sdk/domain"
+	"github.com/forwardnetworks/forward-go-sdk/v26/domain"
 	"net/http"
 	"strings"
 	"testing"

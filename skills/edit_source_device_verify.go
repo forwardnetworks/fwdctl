@@ -6,7 +6,7 @@ import (
 	"reflect"
 	"sort"
 
-	"github.com/forwardnetworks/forward-go-sdk/domain"
+	"github.com/forwardnetworks/forward-go-sdk/v26/domain"
 )
 
 // deviceHolds reads a classic device back against the patch that was sent: every property the patch set must read as sent, and every property it cleared (an explicit null) must be absent or null. The name is checked by

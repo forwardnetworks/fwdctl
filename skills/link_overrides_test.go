@@ -20,6 +20,8 @@ func ovrRoutes() map[string]fwdtest.Handler {
 		"GET /api/snapshots/s1/topology/overrides": fwdtest.Const(200, map[string]any{
 			"present": []any{lk("r2 et1", "r1 et1"), lk("r1 et2", "r3 et1"), lk("r1 et3", "r4 et1"), lk("r2 et9", "r5 et1"), lk("r9 et1", "r5 et2")},
 			"absent":  []any{lk("r3 et2", "r4 et2")}}),
+		"GET /api/networks/n1/devices/nope/interfaces": fwdtest.Const(404, map[string]any{"message": "no such device"}),
+		"GET /api/networks/n1/devices/r9/interfaces":   fwdtest.Const(404, map[string]any{"message": "no such device"}),
 		topoPath: fwdtest.Const(200, map[string]any{"links": []any{map[string]any{"sourcePort": "r1 et1", "targetPort": "r2 et1"}, map[string]any{"sourcePort": "r2 et1", "targetPort": "r1 et1"}, map[string]any{"sourcePort": "r3 et2", "targetPort": "r4 et2"}}}),
 		nqePath: func(_ *http.Request, body []byte) (int, any) {
 			q := string(body)
@@ -219,5 +221,26 @@ func TestEditLinkOverridesDryRunShowsTheDeltaAndNotesADiscoveredLink(t *testing.
 	}
 	if _, listed := d["present_before"].([]any); listed {
 		t.Error("the dry run must not dump the whole override list")
+	}
+}
+
+// Issue #132: cloud gateways are not in network.devices, but Forward has their interfaces and accepts an override on them.
+func TestEditLinkOverridesAcceptsPortsOfADeviceNQEDoesNotList(t *testing.T) {
+	routes := ovrRoutes()
+	routes["GET /api/networks/n1/devices/gw1/interfaces"] = fwdtest.Const(200, map[string]any{"interfaces": []any{map[string]any{"name": "vif1", "type": "IF_ETHERNET"}}})
+	in := `{"network_id":"n1","snapshot_id":"s1","add_present":[{"port1":"r1 et1","port2":"gw1 vif1"}]}`
+	r, srv := mustRun(t, "edit-link-overrides", routes, in)
+	if r.Status != result.OK || writes(srv) != 0 {
+		t.Fatalf("%s %s", r.Status, r.Finding)
+	}
+	r, _ = mustRun(t, "edit-link-overrides", routes, strings.Replace(in, "gw1 vif1", "gw1 vif9", 1))
+	if r.Status != result.Failed || !strings.Contains(r.Finding, "gw1 vif9 (no such interface)") {
+		t.Fatalf("%s %s", r.Status, r.Finding)
+	}
+	// a read that fails is not evidence that the device is missing: said in limits, nothing refused
+	routes["GET /api/networks/n1/devices/gw1/interfaces"] = fwdtest.Const(403, map[string]any{"message": "forbidden"})
+	r, _ = mustRun(t, "edit-link-overrides", routes, in)
+	if r.Status == result.Failed || !strings.Contains(strings.Join(r.Limits, " "), "gw1") {
+		t.Fatalf("%s %s %v", r.Status, r.Finding, r.Limits)
 	}
 }

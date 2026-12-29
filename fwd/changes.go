@@ -10,8 +10,8 @@ import (
 
 	"github.com/forwardnetworks/fwdctl/session"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
-	"github.com/forwardnetworks/forward-go-sdk/ports"
+	forward "github.com/forwardnetworks/forward-go-sdk/v26"
+	"github.com/forwardnetworks/forward-go-sdk/v26/ports"
 )
 
 // BaseSnapshotID is the snapshot a change set was built on, or "" when the change set does not exist.

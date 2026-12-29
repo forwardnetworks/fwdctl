@@ -18,8 +18,8 @@ import (
 	"sync"
 	"time"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
-	"github.com/forwardnetworks/forward-go-sdk/ports"
+	forward "github.com/forwardnetworks/forward-go-sdk/v26"
+	"github.com/forwardnetworks/forward-go-sdk/v26/ports"
 
 	"github.com/forwardnetworks/fwdctl/modelport"
 	"github.com/forwardnetworks/fwdctl/session"

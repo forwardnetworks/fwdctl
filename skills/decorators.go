@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/forwardnetworks/forward-go-sdk/domain"
+	"github.com/forwardnetworks/forward-go-sdk/v26/domain"
 
 	"github.com/forwardnetworks/fwdctl/nqelint"
 	"github.com/forwardnetworks/fwdctl/session"
@@ -51,6 +51,9 @@ func checkDecoratorQuery(ctx context.Context, s session.Session, typ domain.Deco
 		return nil, "not checked: the query's source could not be read (" + err.Error() + ")"
 	case !found:
 		return nil, fmt.Sprintf("query %s is not in the organization's library at the head commit: Forward refuses a decorator on it (400)", queryID)
+	}
+	if !nqelint.Available() {
+		return nil, "not checked: this build does not have the NQE authoring tools (an official release build does)"
 	}
 	for _, d := range nqelint.CheckDecoratorColumns(src, cols) {
 		problems = append(problems, d.Message)

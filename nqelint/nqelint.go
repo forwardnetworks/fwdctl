@@ -12,6 +12,9 @@ import (
 // ErrNotInThisBuild is what the authoring features answer in a build from the public source.
 var ErrNotInThisBuild = errors.New("NQE authoring tools (lint, format, editor support) are not in this build: use an official fwdctl release binary")
 
+// Available is false: nothing here parses or checks NQE, so no caller may report a query as checked, valid or without parameters.
+func Available() bool { return false }
+
 // UseOrgSchema is unavailable in the public source build.
 func UseOrgSchema([]byte) (added, removed int, err error) { return 0, 0, ErrNotInThisBuild }
 

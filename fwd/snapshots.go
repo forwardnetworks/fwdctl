@@ -6,7 +6,7 @@ import (
 
 	"github.com/forwardnetworks/fwdctl/session"
 
-	"github.com/forwardnetworks/forward-go-sdk/ports"
+	"github.com/forwardnetworks/forward-go-sdk/v26/ports"
 
 	"github.com/forwardnetworks/fwdctl/modelport"
 )

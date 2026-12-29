@@ -4,7 +4,7 @@ import (
 	"context"
 	"sort"
 
-	"github.com/forwardnetworks/forward-go-sdk/ports"
+	"github.com/forwardnetworks/forward-go-sdk/v26/ports"
 )
 
 // NetworkVulnerabilities lists the CVEs that may affect a network, worst first: highest severity, then known

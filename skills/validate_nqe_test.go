@@ -204,6 +204,7 @@ func TestValidateChecksUnsavedSyntheticRowsWhenAKindIsGiven(t *testing.T) {
 
 // A hint (the form of a clause) is said in the finding, from Forward's diagnostic when it has one, else from the offline parser's syntax error, so it is not buried in the diagnostics.
 func TestValidateNQEFindingCarriesTheGroupFormHint(t *testing.T) {
+	needsNQETools(t)
 	for name, q := range map[string]string{
 		"forward's missing as": "foreach d in network.devices\ngroup d by d.name as k\nselect {k}",
 		"offline only":         "foreach d in network.devices group d as g by d.name select {d: d.name}",

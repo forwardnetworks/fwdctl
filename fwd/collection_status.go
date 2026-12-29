@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 
-	"github.com/forwardnetworks/forward-go-sdk/ports"
+	"github.com/forwardnetworks/forward-go-sdk/v26/ports"
 )
 
 // CollectionProgress is the collection currently running for a network, if any.

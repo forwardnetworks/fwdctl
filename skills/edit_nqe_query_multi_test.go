@@ -333,6 +333,7 @@ func TestEditNQEQueriesACreateDirectoryRunThatFailsWhileStagingLeavesNothingBehi
 const newerFieldIn = `{"changes":[{"path":"/Team/a","source":"foreach d in network.devices select {x: d.liveOnlyField}"}],"message":"newer schema"`
 
 func TestEditNQEQueriesOfflineCheckOrgUsesTheLiveSchemaAndSaysSo(t *testing.T) {
+	needsNQETools(t)
 	head := "c1"
 	routes, _, _ := multiLibrary(&head, map[string]any{"newErrors": map[string]any{}})
 	routes["GET /api/nqe/schema"] = func(*http.Request, []byte) (int, any) { return 200, []byte(fakeLiveSchema) }

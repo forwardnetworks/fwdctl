@@ -6,7 +6,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/forwardnetworks/forward-go-sdk/ports"
+	"github.com/forwardnetworks/forward-go-sdk/v26/ports"
 )
 
 // OrgQuery reads one committed query by path, or nil when the library has none there.

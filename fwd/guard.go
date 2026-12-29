@@ -17,7 +17,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/forwardnetworks/forward-go-sdk/ports"
+	"github.com/forwardnetworks/forward-go-sdk/v26/ports"
 )
 
 // permanent is appended to every guard refusal so the SDK does not retry it (a refusal is not transient); it prints as nothing.

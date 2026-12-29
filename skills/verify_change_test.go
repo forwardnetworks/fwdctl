@@ -299,6 +299,7 @@ func TestVerifyChangeListViewListsTheNetworksChangeSets(t *testing.T) {
 // view scope answers "which of this network can Predict model on this release": the license facet, the BGP families in config that Predict does not model (EVPN, VPLS, multicast, BGP-LS, SR policy, flowspec), the platforms on which
 // propagation stops (not in the fully supported list), and whether OSPF is re-propagated (predict_model_ospf). It reads, and judges nothing about a change.
 func TestVerifyChangeScopeViewJoinsLicenseFamiliesPlatformsAndFeatures(t *testing.T) {
+	needsReleaseTables(t)
 	routes := cfgRoutes(
 		map[string]any{"predict_modeling": true, "predict_model_ospf": false},
 		map[string]any{}, map[string]any{}, map[string]any{}, map[string]any{"predict_model_ospf": false})
@@ -381,6 +382,7 @@ func TestScopeStatusIsFailedWhenTheLicenseHasNoPredictAndLeadsWithTheLicense(t *
 // The per-release truth of Predict's flags: scope prints the effective value of every predict_* flag the login can read, and for a flag it cannot read it falls back to the default of the release (Forward's OrgProperty.java, as read by a
 // peer session) and says "default for this release, not read from the tenant". OSPF and static re-propagation come from the flags, not from prose.
 func TestScopeReadsEveryPredictFlagAndFallsBackToTheReleaseDefault(t *testing.T) {
+	needsReleaseTables(t)
 	routes := cfgRoutes(
 		map[string]any{"predict_modeling": true, "predict_model_ospf": true, "predict_model_bgp": true},
 		map[string]any{}, map[string]any{}, map[string]any{}, map[string]any{})
@@ -691,6 +693,7 @@ func TestVerifyChangeVerifyStillNeedsExpect(t *testing.T) {
 // A network-limited session cannot read the whole property map (GET /api/config). The preflight then reads each Predict flag on its own, and a flag it reads is still "read from the tenant", spelled exactly
 // so (a peer's runner accepts a flag only when every entry carries that source).
 func TestScopeReadsThePredictFlagsOneAtATimeWhenTheWholeMapIsRefused(t *testing.T) {
+	needsReleaseTables(t)
 	routes := cfgRoutes(nil, nil, nil, nil, nil) // every whole-map view answers 403
 	routes["GET /api/version"] = fwdtest.Const(200, map[string]any{"version": "26.11.0", "release": "26.11.0-14", "build": "b"})
 	routes["GET /api/licenses"] = fwdtest.Const(200, map[string]any{"licenseTier": "NSP", "licenseStatus": "ACTIVE"})

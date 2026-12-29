@@ -11,6 +11,7 @@ import (
 // `nqe features` lists every NQE feature flag Forward has, with its org property, default, kind and whether it is on for the check in effect; --features turns flags on for the
 // offline checker the way an organization with those org properties would have them.
 func TestNQEFeaturesListsEachFlagWithItsOrgPropertyDefaultAndKind(t *testing.T) {
+	needsNQETools(t)
 	code, out, errOut := call(t, []string{"nqe", "features"}, "", nil)
 	if code != 0 {
 		t.Fatalf("exit %d: %s", code, errOut)
@@ -55,6 +56,7 @@ func TestNQEFeaturesListsEachFlagWithItsOrgPropertyDefaultAndKind(t *testing.T) 
 }
 
 func TestNQELintFeaturesFlagMakesAGatedFieldValidAndEnvDoesToo(t *testing.T) {
+	needsNQETools(t)
 	const q = "foreach device in network.devices foreach h in device.hosts select {o: h.os}" // additional-host-info, off by default
 	code, out, _ := call(t, []string{"nqe", "lint", "-"}, q, nil)
 	if code != 1 || !strings.Contains(out, "NQE_ADDITIONAL_HOST_INFO") || !strings.Contains(out, "--features additional-host-info") {
@@ -75,6 +77,7 @@ func TestNQELintFeaturesFlagMakesAGatedFieldValidAndEnvDoesToo(t *testing.T) {
 
 // context schema shows Forward's FULL model (an author can find securityPolicy) unless features are asked for, and then it shows what an organization with those flags sees.
 func TestContextSchemaIsTheFullModelUnlessFeaturesAreGiven(t *testing.T) {
+	needsDataModel(t)
 	_, out, _ := call(t, []string{"context", "schema", "securityPolicy"}, "", nil)
 	if !strings.Contains(out, "network.devices.securityPolicy") {
 		t.Errorf("the full model has securityPolicy: %s", out[:min(len(out), 300)])
@@ -87,6 +90,7 @@ func TestContextSchemaIsTheFullModelUnlessFeaturesAreGiven(t *testing.T) {
 
 // fwdctl's own experimental lint rules are listed beside Forward's feature flags and turned on with --experimental (or FORWARD_NQE_EXPERIMENTAL); a rule only warns.
 func TestNQELintExperimentalFlagTurnsOnAPerfRuleAndFeaturesListsTheRules(t *testing.T) {
+	needsNQETools(t)
 	const q = "foreach device in network.devices\nforeach command in device.outputs.commands\nselect {n: length(regexMatches(command.response, re`x (?<y>\\S+)`))}"
 	code, out, _ := call(t, []string{"nqe", "lint", "-"}, q, nil)
 	if code != 0 || strings.Contains(out, "experimental-perf-command-response") {
@@ -119,6 +123,7 @@ func TestNQELintExperimentalFlagTurnsOnAPerfRuleAndFeaturesListsTheRules(t *test
 // `nqe features` marks no feature experimental from 26.12, and its help says the security-rules features were experimental and off through 26.11 and are on by default in 26.12,
 // so an author on a 26.11 organization knows device.securityPolicy may be missing there.
 func TestNQEFeaturesSaysTheSecurityRulesAreReleasedIn2612(t *testing.T) {
+	needsNQETools(t)
 	_, out, _ := call(t, []string{"nqe", "features"}, "", nil)
 	var got struct {
 		Features []struct {
@@ -148,6 +153,7 @@ func TestNQEFeaturesSaysTheSecurityRulesAreReleasedIn2612(t *testing.T) {
 
 // A project's .fwdctl.json says which NQE features its organizations have, so lint and the language server need no flag; the nearest file above the working directory wins, and a flag still overrides it.
 func TestProjectFileSetsNQEFeatures(t *testing.T) {
+	needsNQETools(t)
 	const q = "foreach device in network.devices select {p: device.securityPolicy}"
 	dir := t.TempDir()
 	sub := filepath.Join(dir, "queries", "deep")

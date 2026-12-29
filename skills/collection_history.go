@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/forwardnetworks/forward-go-sdk/domain"
+	"github.com/forwardnetworks/forward-go-sdk/v26/domain"
 
 	"github.com/forwardnetworks/fwdctl/result"
 	"github.com/forwardnetworks/fwdctl/session"

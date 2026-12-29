@@ -23,6 +23,7 @@ func readFile(t *testing.T, p string) string {
 }
 
 func TestForwardMCPSkillDocumentsEveryToolAndArgument(t *testing.T) {
+	needsPluginTree(t)
 	var cap struct {
 		Tools map[string]struct {
 			Properties []string `json:"properties"`
@@ -49,6 +50,7 @@ func TestForwardMCPSkillDocumentsEveryToolAndArgument(t *testing.T) {
 }
 
 func TestForwardMCPPluginIsPublicSafeAndMCPOnly(t *testing.T) {
+	needsPluginTree(t)
 	var all string
 	for _, p := range []string{"skills/forward-mcp/SKILL.md", "skills/forward-mcp/reference/connecting.md", ".claude-plugin/plugin.json", ".codex-plugin/plugin.json"} {
 		all += readFile(t, filepath.Join(mcpDir, p)) + "\n"
@@ -74,6 +76,7 @@ func TestForwardMCPPluginIsPublicSafeAndMCPOnly(t *testing.T) {
 const maxDescriptionForMCP = 190
 
 func TestForwardMCPPluginIsRegisteredWithTheReleaseVersion(t *testing.T) {
+	needsPluginTree(t)
 	var main struct {
 		Version string `json:"version"`
 	}

@@ -1,6 +1,7 @@
 package skills
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,8 +10,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/forwardnetworks/forward-go-sdk/domain"
-	"github.com/forwardnetworks/forward-go-sdk/ports"
+	"github.com/forwardnetworks/forward-go-sdk/v26/domain"
+	"github.com/forwardnetworks/forward-go-sdk/v26/ports"
 
 	"github.com/forwardnetworks/fwdctl/model"
 	"github.com/forwardnetworks/fwdctl/modelport"
@@ -362,9 +363,9 @@ let cve = getCve(finding.cveId)
 select {
   CVE: finding.cveId,
   Basis: finding.basis,
-  Severity: cve.severity,
   KnownExploit: hasKnownExploit(cve),
-  Description: cve.description
+  Vendors: (foreach v in cve.vendorInfos
+    select { own: v.vendor == device.platform.vendor, severity: v.severity, description: v.description })
 };
 `
 
@@ -423,7 +424,8 @@ func vulnFoundDevice(ctx context.Context, s session.Session, in vulnInput, cx re
 	}
 	var rows []row2
 	for _, r := range det.Items {
-		x := row2{cve: asString(r, "CVE"), basis: asString(r, "Basis"), sev: asString(r, "Severity"), desc: asString(r, "Description")}
+		x := row2{cve: asString(r, "CVE"), basis: asString(r, "Basis")}
+		x.sev, x.desc = advisoryFor(r["Vendors"])
 		_ = json.Unmarshal(r["KnownExploit"], &x.kev)
 		if in.MinSeverity != "" && model.SeverityRank(x.sev) < model.SeverityRank(in.MinSeverity) {
 			continue
@@ -549,6 +551,27 @@ func advOrNotReported(v string) string {
 		return "not reported"
 	}
 	return v
+}
+
+// advisoryFor is the severity and description of a CVE for one device: its own vendor's advisory, else the worst of the others.
+func advisoryFor(raw json.RawMessage) (sev, desc string) {
+	var vs []struct {
+		Own         bool   `json:"own"`
+		Severity    string `json:"severity"`
+		Description string `json:"description"`
+	}
+	_ = json.Unmarshal(raw, &vs)
+	for _, v := range vs {
+		if v.Own {
+			return cmp.Or(v.Severity, "NONE"), v.Description
+		}
+	}
+	for _, v := range vs {
+		if sev == "" || model.SeverityRank(v.Severity) > model.SeverityRank(sev) {
+			sev, desc = v.Severity, v.Description
+		}
+	}
+	return cmp.Or(sev, "NONE"), desc
 }
 
 // cveSourcesQuery reads where a CVE's facts come from in Forward's CVE index: whether CISA's Known Exploited Vulnerabilities (KEV) catalog lists it (and the entry's URL), each vendor's

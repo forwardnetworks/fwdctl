@@ -298,6 +298,7 @@ func TestPlatformSaseSetupsListSetupsAndNewlyDiscoveredConnectors(t *testing.T) 
 // NQE decorators: the read lists them and checks each user decorator's columns against its saved query; a create whose join column is
 // missing from the query's rows is refused before anything is sent, a right one is a dry run, and Forward's own can only be enabled.
 func TestDecoratorsReadCheckAndWrite(t *testing.T) {
+	needsNQETools(t)
 	put := ""
 	src := "foreach d in network.devices select {deviceName: d.name, os: d.platform.os}"
 	routes := map[string]fwdtest.Handler{

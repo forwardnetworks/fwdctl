@@ -146,7 +146,9 @@ func editNQEQuery(ctx context.Context, s session.Session, raw json.RawMessage) (
 			deprecated = fmt.Sprintf("the query uses %d deprecated construct(s) that Forward's UI warns about: %s. It still saves and runs; replace them (fwdctl nqe lint shows each with its position and fix)",
 				len(notes), strings.Join(notes, "; "))
 		}
-		if schemaUsed != "embedded" {
+		if !nqelint.Available() {
+			schemaNote = "the offline check was NOT done: this build does not have the NQE authoring tools (an official release build does)"
+		} else if schemaUsed != "embedded" {
 			schemaNote = "offline check used the " + schemaUsed + " schema"
 		}
 		if len(errs) > 0 {

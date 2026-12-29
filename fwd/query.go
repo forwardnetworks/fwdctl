@@ -8,7 +8,7 @@ import (
 
 	"github.com/forwardnetworks/fwdctl/session"
 
-	"github.com/forwardnetworks/forward-go-sdk/ports"
+	"github.com/forwardnetworks/forward-go-sdk/v26/ports"
 )
 
 // DefaultNQELimit is the row cap for one NQE run.

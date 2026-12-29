@@ -6,7 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	forward "github.com/forwardnetworks/forward-go-sdk/v26"
 )
 
 // An embedding program's hooks (the server's delete audit) must see every request the session sends, including a tag removal.

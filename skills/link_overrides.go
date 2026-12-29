@@ -6,7 +6,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/forwardnetworks/forward-go-sdk/domain"
+	"github.com/forwardnetworks/forward-go-sdk/v26/domain"
 
 	"github.com/forwardnetworks/fwdctl/result"
 	"github.com/forwardnetworks/fwdctl/session"
@@ -195,6 +195,27 @@ func flagOverrideRows(ctx context.Context, s session.Session, networkID, snapsho
 			}
 		}
 	}
+	// Cloud gateways are not in network.devices, but Forward has their interfaces and takes an override on them.
+	unread := map[string]bool{}
+	if modelOK {
+		for _, d := range devs {
+			if have[d] {
+				continue
+			}
+			ifaces, _, err := s.API().Devices.Interfaces(ctx, networkID, d, domain.DeviceInterfaceOptions{SnapshotID: snapshotID})
+			switch {
+			case session.NotFound(err):
+			case err != nil:
+				unread[d] = true
+				limits = append(limits, "ports_exist could not be derived for "+d+" (it is not in the NQE device list and its interfaces could not be read: "+err.Error()+"), so it is null")
+			default:
+				have[d] = true
+				for _, f := range ifaces {
+					haveIface[d+" "+f.Name] = true
+				}
+			}
+		}
+	}
 	topoOK := false
 	pairs := map[string]bool{}
 	if links, err := s.Links(ctx, snapshotID); err != nil {
@@ -212,7 +233,9 @@ func flagOverrideRows(ctx context.Context, s session.Session, networkID, snapsho
 	for i, l := range page {
 		r := rows[i]
 		r["ports_exist"], r["link_in_topology"] = nil, nil
-		if modelOK {
+		d1, _ := splitPort(l.Port1)
+		d2, _ := splitPort(l.Port2)
+		if modelOK && !unread[d1] && !unread[d2] {
 			var missing []string
 			for _, p := range []string{l.Port1, l.Port2} {
 				d, _ := splitPort(p)

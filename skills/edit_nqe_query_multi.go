@@ -1,7 +1,7 @@
 package skills
 
 import (
-	"github.com/forwardnetworks/forward-go-sdk/domain"
+	"github.com/forwardnetworks/forward-go-sdk/v26/domain"
 
 	"context"
 	"errors"

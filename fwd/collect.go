@@ -6,7 +6,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/forwardnetworks/forward-go-sdk/ports"
+	"github.com/forwardnetworks/forward-go-sdk/v26/ports"
 )
 
 // NewestSnapshot is the newest non-predicted snapshot in ANY state: a failed collection is the point of

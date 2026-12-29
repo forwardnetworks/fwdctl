@@ -11,7 +11,7 @@ import (
 	"embed"
 	"encoding/json"
 	"fmt"
-	forward "github.com/forwardnetworks/forward-go-sdk"
+	forward "github.com/forwardnetworks/forward-go-sdk/v26"
 	"github.com/forwardnetworks/fwdctl/knowledge"
 	"maps"
 	"slices"
