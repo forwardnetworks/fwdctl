@@ -258,7 +258,7 @@ func (u *updater) updateTo(ctx context.Context, rel *releaseInfo, exe string) (s
 	return rel.TagName, nil
 }
 
-// updateCmd is `fwdctl update [--check] [--version vYY.M.N] [--force]`.
+// updateCmd is `fwdctl update [--check] [--version vYY.MM.N] [--force]`.
 func updateRun(check, force bool, tag string, stdout, stderr io.Writer) int {
 	u := newUpdater()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)

@@ -1,0 +1,602 @@
+[
+  {
+    "query": "I need a brand new query that lists every access port with no description; walk me through building it from scratch.",
+    "expect": "author-nqe-query",
+    "rival": "find-nqe-query"
+  },
+  {
+    "query": "Help me turn this into NQE: which switches have spanning tree portfast enabled on a trunk?",
+    "expect": "author-nqe-query",
+    "rival": "validate-nqe-query"
+  },
+  {
+    "query": "Run our policy against last night's data and tell me pass or fail for each rule.",
+    "expect": "check-network-compliance",
+    "rival": "edit-checks"
+  },
+  {
+    "query": "Are there any permit any any rules sitting on our Palo Alto firewalls?",
+    "expect": "check-network-compliance",
+    "rival": "inspect-vulnerabilities"
+  },
+  {
+    "query": "Show me the line-by-line differences in core-sw-01's running config between Monday and today.",
+    "expect": "compare-device-config",
+    "rival": "verify-change"
+  },
+  {
+    "query": "Which boxes had their configuration text change since the previous collection?",
+    "expect": "compare-device-config",
+    "rival": "inspect-device-files"
+  },
+  {
+    "query": "Take our saved BGP peer report and show me which rows appeared or disappeared between the two collections.",
+    "expect": "compare-nqe-results",
+    "rival": "compare-device-config"
+  },
+  {
+    "query": "For that library query about NTP servers, what is different in its output between the lab network now and the one before the upgrade?",
+    "expect": "compare-nqe-results",
+    "rival": "find-nqe-query"
+  },
+  {
+    "query": "Set up an account for a new hire and give them read-only rights on the DC network.",
+    "expect": "edit-access",
+    "rival": "inspect-access"
+  },
+  {
+    "query": "Reset the two-factor enrollment for jsmith, she lost her phone.",
+    "expect": "edit-access",
+    "rival": "edit-platform"
+  },
+  {
+    "query": "The internet exposure analysis was never computed on the latest processed collection. Kick it off.",
+    "expect": "edit-advanced-reachability",
+    "rival": "investigate-reachability"
+  },
+  {
+    "query": "Please start the heavy deeper path computation for yesterday's model so exposure flags get filled in.",
+    "expect": "edit-advanced-reachability",
+    "rival": "edit-snapshot"
+  },
+  {
+    "query": "Define a named group called web-servers made of these five host IPs so I can reuse it in searches.",
+    "expect": "edit-alias",
+    "rival": "edit-device-tags"
+  },
+  {
+    "query": "Retire the old named host group dmz-hosts-legacy.",
+    "expect": "edit-alias",
+    "rival": "inspect-topology"
+  },
+  {
+    "query": "I want to stage a new static route and an ACL line on edge-rtr-02 in a what-if and run the prediction, without touching the real device.",
+    "expect": "edit-change-set",
+    "rival": "verify-change"
+  },
+  {
+    "query": "Draft a proposed firewall rule addition and simulate it before the maintenance window.",
+    "expect": "edit-change-set",
+    "rival": "edit-workspace"
+  },
+  {
+    "query": "Add a permanent rule that traffic from the guest subnet must never reach the finance servers.",
+    "expect": "edit-checks",
+    "rival": "check-network-compliance"
+  },
+  {
+    "query": "Open a ServiceNow ticket for that failing verification check.",
+    "expect": "edit-checks",
+    "rival": "check-network-compliance"
+  },
+  {
+    "query": "Poll the whole network right now, I don't want to wait for the schedule.",
+    "expect": "edit-collection",
+    "rival": "edit-source"
+  },
+  {
+    "query": "Abort the data gathering run that is in progress on the campus network.",
+    "expect": "edit-collection",
+    "rival": "edit-jobs"
+  },
+  {
+    "query": "Hook up our CMDB's REST API so its JSON endpoints get pulled in with each collection.",
+    "expect": "edit-data-connector",
+    "rival": "edit-data-file"
+  },
+  {
+    "query": "Test that the HTTP feed from the IPAM server still authenticates, and update its base URL if needed.",
+    "expect": "edit-data-connector",
+    "rival": "edit-platform"
+  },
+  {
+    "query": "Here is a CSV of device owners. Load it in so queries can join against it.",
+    "expect": "edit-data-file",
+    "rival": "edit-data-connector"
+  },
+  {
+    "query": "Swap out the contents of the site-contacts spreadsheet we uploaded last month with this new version.",
+    "expect": "edit-data-file",
+    "rival": "edit-source"
+  },
+  {
+    "query": "Label all the firewalls in building 3 with the existing PCI tag.",
+    "expect": "edit-device-tags",
+    "rival": "edit-network"
+  },
+  {
+    "query": "Take the decommission-soon label off dist-sw-04 and dist-sw-05.",
+    "expect": "edit-device-tags",
+    "rival": "edit-alias"
+  },
+  {
+    "query": "Clone the SNMP polling template our UPS units use, add two vendor OIDs, and point those endpoints at the copy.",
+    "expect": "edit-endpoint-profile",
+    "rival": "edit-platform"
+  },
+  {
+    "query": "Our PDUs need one extra MIB subtree gathered; duplicate their current SNMP setup with it added and move only them over.",
+    "expect": "edit-endpoint-profile",
+    "rival": "edit-source"
+  },
+  {
+    "query": "That public /24 is really used internally, so stop treating it as part of the internet.",
+    "expect": "edit-internet-exclusions",
+    "rival": "edit-synthetic-query"
+  },
+  {
+    "query": "Add 203.0.113.0/24 style ranges we own to the list of addresses that should not be modelled as outside.",
+    "expect": "edit-internet-exclusions",
+    "rival": "inspect-edge"
+  },
+  {
+    "query": "Kill every backend task that has been running for more than three hours.",
+    "expect": "edit-jobs",
+    "rival": "inspect-jobs"
+  },
+  {
+    "query": "There are a bunch of stuck query executions clogging the server, cancel them.",
+    "expect": "edit-jobs",
+    "rival": "edit-collection"
+  },
+  {
+    "query": "Add a manual link between agg-01 Ethernet1 and leaf-07 Ethernet49 on the current model.",
+    "expect": "edit-link-overrides",
+    "rival": "plan-link-overrides"
+  },
+  {
+    "query": "Suppress the bogus discovered connection between those two switch ports; I know exactly which ones.",
+    "expect": "edit-link-overrides",
+    "rival": "inspect-topology"
+  },
+  {
+    "query": "Create a new site record for the Denver office and put these twelve devices in it.",
+    "expect": "edit-network",
+    "rival": "edit-workspace"
+  },
+  {
+    "query": "Make a brand new tag definition named tier-zero, we don't have it yet.",
+    "expect": "edit-network",
+    "rival": "edit-device-tags"
+  },
+  {
+    "query": "The query text is finished. Commit it to the shared library under /Team/Routing with a message.",
+    "expect": "edit-nqe-query",
+    "rival": "author-nqe-query"
+  },
+  {
+    "query": "Delete our obsolete saved query from the library folder.",
+    "expect": "edit-nqe-query",
+    "rival": "find-nqe-query"
+  },
+  {
+    "query": "Flip the organization property THREAT_EXPOSURE to true.",
+    "expect": "edit-org-property",
+    "rival": "edit-platform"
+  },
+  {
+    "query": "Show me every tunable org-level property with how risky it is to change, then set the one for path search time limit.",
+    "expect": "edit-org-property",
+    "rival": "inspect-environment"
+  },
+  {
+    "query": "Put a yellow maintenance notice across the top of the UI for all users.",
+    "expect": "edit-platform",
+    "rival": "edit-org-property"
+  },
+  {
+    "query": "Raise the collector's concurrency limit so more devices get polled in parallel.",
+    "expect": "edit-platform",
+    "rival": "edit-org-property"
+  },
+  {
+    "query": "Apply the renewed license key we just received.",
+    "expect": "edit-platform",
+    "rival": "inspect-platform"
+  },
+  {
+    "query": "Reprocess Tuesday's collection so the new parser takes effect.",
+    "expect": "edit-snapshot",
+    "rival": "edit-collection"
+  },
+  {
+    "query": "Change how long old collections are kept on this network to one per week after a month.",
+    "expect": "edit-snapshot",
+    "rival": "inspect-snapshots"
+  },
+  {
+    "query": "Onboard these three new routers with the same SSH login as the others.",
+    "expect": "edit-source",
+    "rival": "inspect-collection"
+  },
+  {
+    "query": "We rotated the TACACS service account password; update the login used for device polling.",
+    "expect": "edit-source",
+    "rival": "edit-network"
+  },
+  {
+    "query": "Run a fresh reachability and login test against fw-branch-09 now that the ACL is fixed.",
+    "expect": "edit-source",
+    "rival": "inspect-collection"
+  },
+  {
+    "query": "Wire the saved query that lists our provider uplinks into the modelled MPLS cloud so its connections are generated automatically.",
+    "expect": "edit-synthetic-query",
+    "rival": "edit-wan-circuit"
+  },
+  {
+    "query": "Detach the query currently feeding the simulated internet node.",
+    "expect": "edit-synthetic-query",
+    "rival": "edit-nqe-query"
+  },
+  {
+    "query": "Model the carrier layer 2 point-to-point line between the Austin and Dallas routers, VLAN 100 on one end and 200 on the other.",
+    "expect": "edit-wan-circuit",
+    "rival": "edit-link-overrides"
+  },
+  {
+    "query": "Remove the leased circuit entry between site A and site B, the provider disconnected it.",
+    "expect": "edit-wan-circuit",
+    "rival": "edit-synthetic-query"
+  },
+  {
+    "query": "Spin up a temporary sandbox copy of production where I can add a few extra devices without affecting the real one.",
+    "expect": "edit-workspace",
+    "rival": "edit-change-set"
+  },
+  {
+    "query": "Tear down that scratch clone network we made last week for the migration rehearsal.",
+    "expect": "edit-workspace",
+    "rival": "edit-network"
+  },
+  {
+    "query": "Is there already a saved query somewhere that reports interfaces with MTU mismatches?",
+    "expect": "find-nqe-query",
+    "rival": "author-nqe-query"
+  },
+  {
+    "query": "Browse what is in the Security folder of the query library.",
+    "expect": "find-nqe-query",
+    "rival": "edit-nqe-query"
+  },
+  {
+    "query": "Why did I get a permission denied when I tried to delete that network, and which role would allow it?",
+    "expect": "inspect-access",
+    "rival": "edit-access"
+  },
+  {
+    "query": "Who made changes through the API yesterday afternoon? Pull the audit trail.",
+    "expect": "inspect-access",
+    "rival": "edit-access"
+  },
+  {
+    "query": "Which BGP sessions on border-01 are not established?",
+    "expect": "inspect-bgp-neighbors",
+    "rival": "inspect-inventory"
+  },
+  {
+    "query": "What prefixes are we sending to our peer in AS 64512 from the WAN routers?",
+    "expect": "inspect-bgp-neighbors",
+    "rival": "inspect-edge"
+  },
+  {
+    "query": "Is a poll of the network still running, and how did the last one end?",
+    "expect": "inspect-collection",
+    "rival": "investigate-collection-failure"
+  },
+  {
+    "query": "List the devices, jump hosts and schedules this one network is set up to gather from.",
+    "expect": "inspect-collection",
+    "rival": "inspect-platform"
+  },
+  {
+    "query": "What did discovery find that we are not yet gathering data from?",
+    "expect": "inspect-collection",
+    "rival": "investigate-collection-failure"
+  },
+  {
+    "query": "Show me what show ip ospf neighbor returned on core-rtr-03 in the latest data.",
+    "expect": "inspect-device-files",
+    "rival": "compare-device-config"
+  },
+  {
+    "query": "Search the config of edge-fw-01 for any snmp-server community lines.",
+    "expect": "inspect-device-files",
+    "rival": "inspect-inventory"
+  },
+  {
+    "query": "Where does traffic leave our network toward the outside world?",
+    "expect": "inspect-edge",
+    "rival": "investigate-reachability"
+  },
+  {
+    "query": "Is 198.51.100.40 being announced out to our internet providers?",
+    "expect": "inspect-edge",
+    "rival": "edit-internet-exclusions"
+  },
+  {
+    "query": "What software release is this Forward server on, and what license tier do we have?",
+    "expect": "inspect-environment",
+    "rival": "inspect-platform"
+  },
+  {
+    "query": "Is Predict turned on for my organization?",
+    "expect": "inspect-environment",
+    "rival": "edit-org-property"
+  },
+  {
+    "query": "Since when has the redundant-uplink check been failing?",
+    "expect": "inspect-history",
+    "rival": "compare-device-config"
+  },
+  {
+    "query": "When was the last time leaf-12's config actually changed?",
+    "expect": "inspect-history",
+    "rival": "inspect-snapshots"
+  },
+  {
+    "query": "Give me a count of devices by vendor and model.",
+    "expect": "inspect-inventory",
+    "rival": "inspect-topology"
+  },
+  {
+    "query": "Which of our switches run an OS version that is past end of support?",
+    "expect": "inspect-inventory",
+    "rival": "inspect-performance"
+  },
+  {
+    "query": "What is the server busy crunching at the moment, including queued query and processing tasks?",
+    "expect": "inspect-jobs",
+    "rival": "inspect-collection"
+  },
+  {
+    "query": "Just show me which backend tasks have been queued for over an hour, don't cancel anything.",
+    "expect": "inspect-jobs",
+    "rival": "edit-jobs"
+  },
+  {
+    "query": "What networks can my login see, and when was each one last updated?",
+    "expect": "inspect-networks",
+    "rival": "inspect-snapshots"
+  },
+  {
+    "query": "Which throwaway networks did I create that are still hanging around?",
+    "expect": "inspect-networks",
+    "rival": "edit-workspace"
+  },
+  {
+    "query": "Which routers are running hot on CPU or memory?",
+    "expect": "inspect-performance",
+    "rival": "inspect-inventory"
+  },
+  {
+    "query": "Has the uplink Ethernet1 on core-01 been dropping packets or erroring over the past week?",
+    "expect": "inspect-performance",
+    "rival": "investigate-reachability"
+  },
+  {
+    "query": "Which webhooks and ServiceNow integrations are configured on this server?",
+    "expect": "inspect-platform",
+    "rival": "inspect-collection"
+  },
+  {
+    "query": "Show the org-wide collection limits against their defaults for each collector, no changes.",
+    "expect": "inspect-platform",
+    "rival": "edit-platform"
+  },
+  {
+    "query": "Which collection is the most recent one that is fully processed and safe to use?",
+    "expect": "inspect-snapshots",
+    "rival": "inspect-history"
+  },
+  {
+    "query": "List the saved points in time for this network and say which are simulated rather than real.",
+    "expect": "inspect-snapshots",
+    "rival": "compare-device-config"
+  },
+  {
+    "query": "What is physically connected to dist-sw-01?",
+    "expect": "inspect-topology",
+    "rival": "inspect-inventory"
+  },
+  {
+    "query": "Why is there no connection drawn on that port channel even though LLDP sees a neighbor?",
+    "expect": "inspect-topology",
+    "rival": "edit-link-overrides"
+  },
+  {
+    "query": "Are we exposed to any actively exploited CVEs on internet-facing gear?",
+    "expect": "inspect-vulnerabilities",
+    "rival": "check-network-compliance"
+  },
+  {
+    "query": "Which of our devices are affected by CVE-2024-3400?",
+    "expect": "inspect-vulnerabilities",
+    "rival": "inspect-inventory"
+  },
+  {
+    "query": "Forty devices did not get polled last night. Dig into the root causes.",
+    "expect": "investigate-collection-failure",
+    "rival": "inspect-collection"
+  },
+  {
+    "query": "Gathering data now takes twice as long as it did. Which devices and commands are eating the time?",
+    "expect": "investigate-collection-failure",
+    "rival": "inspect-performance"
+  },
+  {
+    "query": "Can the host at 10.1.1.5 talk to 10.9.9.9 on TCP 443, and if not, what blocks it?",
+    "expect": "investigate-reachability",
+    "rival": "inspect-topology"
+  },
+  {
+    "query": "Trace the path a packet takes from the user VLAN to the database server, and the return path too.",
+    "expect": "investigate-reachability",
+    "rival": "plan-troubleshoot-connectivity"
+  },
+  {
+    "query": "Take me through the whole review of tonight's proposed change, end to end: predict it, run the policies, and test the key flows before we approve it.",
+    "expect": "plan-change-review",
+    "rival": "verify-change"
+  },
+  {
+    "query": "What is the proper order of steps for signing off a planned network modification before the change board?",
+    "expect": "plan-change-review",
+    "rival": "plan-what-changed"
+  },
+  {
+    "query": "Auditors arrive next week. Lead me through gathering all the evidence across the network for the regulatory review.",
+    "expect": "plan-compliance-audit",
+    "rival": "check-network-compliance"
+  },
+  {
+    "query": "I have to produce a full PCI audit package; what sequence should we follow?",
+    "expect": "plan-compliance-audit",
+    "rival": "plan-security-posture"
+  },
+  {
+    "query": "Give me a complete health and hygiene profile of one box, core-sw-02, covering everything we can check about it.",
+    "expect": "plan-device-audit",
+    "rival": "inspect-inventory"
+  },
+  {
+    "query": "Do a thorough top-to-bottom review of this single firewall before we renew its support.",
+    "expect": "plan-device-audit",
+    "rival": "plan-compliance-audit"
+  },
+  {
+    "query": "We have a major outage and nobody knows where to start. Walk me through the first checks.",
+    "expect": "plan-incident-triage",
+    "rival": "plan-troubleshoot-connectivity"
+  },
+  {
+    "query": "I have an odd question about the network and I don't know which tool or approach answers it.",
+    "expect": "plan-investigation",
+    "rival": "find-nqe-query"
+  },
+  {
+    "query": "The topology map looks wrong in several places. Help me work out which links need fixing and then correct them.",
+    "expect": "plan-link-overrides",
+    "rival": "edit-link-overrides"
+  },
+  {
+    "query": "Lead me through diagnosing missing and phantom connections before we override anything.",
+    "expect": "plan-link-overrides",
+    "rival": "inspect-topology"
+  },
+  {
+    "query": "Before you modify anything in Forward, what is the procedure you follow so it can be approved and undone?",
+    "expect": "plan-safe-write",
+    "rival": "plan-change-review"
+  },
+  {
+    "query": "Give me an overall assessment of how secure the network is: exposure, firewall hygiene and known flaws together.",
+    "expect": "plan-security-posture",
+    "rival": "inspect-vulnerabilities"
+  },
+  {
+    "query": "Lead me through a broad security review of our environment for the CISO.",
+    "expect": "plan-security-posture",
+    "rival": "plan-compliance-audit"
+  },
+  {
+    "query": "The latest collection looks broken. Help me decide whether to reprocess it, throw it out or collect again.",
+    "expect": "plan-snapshot-recovery",
+    "rival": "edit-snapshot"
+  },
+  {
+    "query": "Our MPLS provider's network is invisible to the model. Walk me through representing it from start to finish.",
+    "expect": "plan-synthetic-device",
+    "rival": "edit-synthetic-query"
+  },
+  {
+    "query": "Paths die at the ISP handoff because we cannot poll their gear. How do we stand in something for it?",
+    "expect": "plan-synthetic-device",
+    "rival": "edit-wan-circuit"
+  },
+  {
+    "query": "Users in accounting cannot reach the payroll app. Work through finding the cause step by step, including recent changes and config.",
+    "expect": "plan-troubleshoot-connectivity",
+    "rival": "investigate-reachability"
+  },
+  {
+    "query": "A critical advisory just dropped. Take me from figuring out who is affected through prioritizing and mitigation.",
+    "expect": "plan-vulnerability-response",
+    "rival": "inspect-vulnerabilities"
+  },
+  {
+    "query": "Something broke overnight. Give me the full picture of everything that differs: configs, links, routes and check results.",
+    "expect": "plan-what-changed",
+    "rival": "compare-device-config"
+  },
+  {
+    "query": "Summarize all the changes across the network between last Friday and now.",
+    "expect": "plan-what-changed",
+    "rival": "plan-incident-triage"
+  },
+  {
+    "query": "Here is my NQE text. Does it compile, and what are a few sample rows?",
+    "expect": "validate-nqe-query",
+    "rival": "author-nqe-query"
+  },
+  {
+    "query": "This saved query throws an error when run; show me the diagnostics.",
+    "expect": "validate-nqe-query",
+    "rival": "edit-nqe-query"
+  },
+  {
+    "query": "The maintenance is done. Did it achieve what we wanted without breaking anything else?",
+    "expect": "verify-change",
+    "rival": "compare-device-config"
+  },
+  {
+    "query": "Did the devices end up forwarding the way the simulation said they would, now that we made the real change?",
+    "expect": "verify-change",
+    "rival": "investigate-reachability"
+  },
+  {
+    "query": "SSH into core-sw-01 and shut down interface Ethernet3 right now.",
+    "expect": "",
+    "rival": "edit-source"
+  },
+  {
+    "query": "Capture packets on the firewall outside interface and give me the pcap.",
+    "expect": "",
+    "rival": "inspect-performance"
+  },
+  {
+    "query": "Upgrade the firmware on all the access switches to the vendor's latest release.",
+    "expect": "",
+    "rival": "edit-platform"
+  },
+  {
+    "query": "Book a conference room for the change advisory meeting on Thursday.",
+    "expect": "",
+    "rival": ""
+  },
+  {
+    "query": "Write me an Ansible playbook that pushes the new NTP servers to every router.",
+    "expect": "",
+    "rival": "author-nqe-query"
+  }
+]

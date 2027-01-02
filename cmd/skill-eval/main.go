@@ -9,12 +9,15 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -42,7 +45,43 @@ func main() {
 		routing   = flag.String("routing", "", "run a routing suite (evals/routing.json): which skill the agent reaches for, no judging")
 		out       = flag.String("out", "", "directory for transcripts, results.json and report.md (default: a temp directory)")
 	)
+	ollama := flag.String("ollama", "", "with --routing: ask this Ollama server's model (--models) to pick from the skill list; no claude, Forward or fwdctl needed")
+	openai := flag.String("openai", "", "as --ollama, for a server that speaks the OpenAI chat API")
+	numCtx := flag.Int("num-ctx", 16384, "context window asked of the --ollama server")
 	flag.Parse()
+	if *ollama != "" || *openai != "" {
+		cases, err := skilleval.LoadRouting(*routing)
+		if err != nil || len(cases) == 0 {
+			fmt.Fprintf(os.Stderr, "error: no routing cases in %q: %v\n", *routing, err)
+			os.Exit(64)
+		}
+		model, _, _ := strings.Cut(*models, ",")
+		direct := http.DefaultTransport.(*http.Transport).Clone()
+		direct.Proxy = nil // the request goes to the named server, not through HTTP_PROXY
+		res, err := skilleval.LocalRouting(context.Background(), &http.Client{Timeout: 10 * time.Minute, Transport: direct}, cases,
+			skilleval.LocalConfig{URL: cmp.Or(*openai, *ollama), OpenAI: *openai != "", Model: model, Network: "100", Context: *numCtx})
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+			os.Exit(1)
+		}
+		if *out != "" {
+			b, _ := json.MarshalIndent(res, "", " ")
+			if err := os.MkdirAll(*out, 0o755); err != nil {
+				fmt.Fprintf(os.Stderr, "error: %v\n", err)
+				os.Exit(1)
+			}
+			if err := os.WriteFile(filepath.Join(*out, "routing-"+strings.NewReplacer(":", "-", "/", "-").Replace(model)+".json"), b, 0o644); err != nil {
+				fmt.Fprintf(os.Stderr, "error: %v\n", err)
+				os.Exit(1)
+			}
+		}
+		fmt.Println(skilleval.RoutingReport(res))
+		if !slices.ContainsFunc(res, func(r skilleval.RoutingResult) bool { return r.Error == "" }) {
+			fmt.Fprintln(os.Stderr, "error: no case was scored")
+			os.Exit(1)
+		}
+		return
+	}
 	if *bin == "" || *network == "" {
 		fmt.Fprintln(os.Stderr, "error: --bin and --network are required")
 		os.Exit(64)

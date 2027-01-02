@@ -29,8 +29,8 @@ Every skill, whatever its area. Start with `plan-investigation`, or run `fwdctl 
 | `edit-link-overrides` | edit | Adds or removes a snapshot's manual and suppressed links, showing the change. Dry run unless apply is true. |
 | `edit-network` | edit | Manages networks, locations, device clusters and tag definitions: create, rename, delete. Dry run unless apply is true. |
 | `edit-nqe-query` | edit | Saves an authored NQE query to the organization's library, or removes one, showing the effect. Dry run unless apply is true. |
-| `edit-org-property` | edit | Lists Forward's org properties with value, who may change them and risk, and sets or clears one. Dry run unless apply is true. |
-| `edit-platform` | edit | Changes org admin settings: banners, webhooks, certificates, labels, integrations, backups, collection settings, endpoint profiles. Dry run unless apply. |
+| `edit-org-property` | edit | Manages named Forward org properties: lists, sets or clears one, with its risk. Dry run unless apply is true. |
+| `edit-platform` | edit | Changes org settings: banners, webhooks, certificates, labels, integrations, backups, endpoint profiles, collection settings and commands. Dry run unless apply. |
 | `edit-snapshot` | edit | Changes a snapshot or retention: note, reprocess, invalidate, (un)favorite, delete, retention, export, import. Dry run unless apply. |
 | `edit-source` | edit | Changes what is collected: devices, logins, jump servers, controller setups, command groups, discovery; tests devices. Dry run unless apply: true. |
 | `edit-synthetic-query` | edit | Attaches a saved NQE query to a synthetic node so Forward generates its connections from the rows, or detaches it. Dry run unless apply is true. |
@@ -39,7 +39,7 @@ Every skill, whatever its area. Start with `plan-investigation`, or run `fwdctl 
 | `find-nqe-query` | read | Searches the saved NQE query library for queries relevant to a question and returns ids, paths and intent. |
 | `inspect-access` | read | Shows this login's Forward roles and what they allow, explains a refused operation, lists users and groups, reads the audit log. Read-only. |
 | `inspect-bgp-neighbors` | read | Lists BGP neighbors per device and VRF with peer, remote AS, session state, prefix counts and whether the peer is modelled. |
-| `inspect-collection` | read | Reads collection state without diagnosing: running, what is collected, devices to migrate, discovery, connectivity tests. |
+| `inspect-collection` | read | Reads one network's collection state: running, collector connected, devices, endpoints, cloud accounts, data connectors and files, discovery, connectivity tests. |
 | `inspect-device-files` | read | Reads the raw configuration and command output collected from one device by listing files, reading a window or regex search. |
 | `inspect-edge` | read | Finds where traffic leaves the network (exits), what it advertises to the internet (internet_advertised), its public IPs (public_addresses) and trace_sources. |
 | `inspect-environment` | read | Reports the Forward build, organization, login, license tier and which features are on (value, default, where set). |
@@ -52,7 +52,7 @@ Every skill, whatever its area. Start with `plan-investigation`, or run `fwdctl 
 | `inspect-snapshots` | read | Lists a network's snapshots, says which is the newest worth reading, which are predictions or drafts, and how complete one is. |
 | `inspect-topology` | read | Reads layout: links, sites, tags, aliases, link overrides (compare_to_snapshot_id diffs two snapshots); kind external shows the internet node, L3 VPNs. |
 | `inspect-vulnerabilities` | read | Finds which CVEs expose the network, which devices a CVE affects, or which CVEs affect a device, from Forward's detection. |
-| `investigate-collection-failure` | read | Finds why Forward could not collect or model devices: causes, platforms, changes, slow collections, logs. |
+| `investigate-collection-failure` | read | Finds why Forward could not collect or model a device or cloud account: errors, causes, changes, slowest collections, logs. |
 | `investigate-reachability` | read | Explains whether traffic from a source to a destination is delivered and where it first fails, from Forward's path search. |
 | `plan-change-review` | playbook | Sequences predict, check and reach for a change, and the evidence around a maintenance window. |
 | `plan-compliance-audit` | playbook | Sequences the skills that audit policy: checks, findings, new rules, history. |

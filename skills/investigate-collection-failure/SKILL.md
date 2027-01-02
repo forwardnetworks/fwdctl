@@ -1,6 +1,6 @@
 ---
 name: investigate-collection-failure
-description: "Finds why Forward could not collect or model devices: causes, platforms, changes, slow collections, logs. Use when a snapshot is incomplete, devices are missing or collection is slow."
+description: "Finds why Forward could not collect or model a device or cloud account: errors, causes, changes, slowest collections, logs. Use when something failed, is missing or slow."
 compatibility: "Reading the skill needs nothing. To run its analyses against Forward: the fwdctl binary on PATH and FORWARD_URL, FORWARD_USERNAME and FORWARD_PASSWORD in the environment."
 license: Proprietary
 metadata:

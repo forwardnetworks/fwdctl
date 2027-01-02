@@ -625,3 +625,16 @@ func TestEditSnapshotImportDryRunWarnsAboutALargeUpload(t *testing.T) {
 		}
 	}
 }
+
+// The upload option is not one Forward reads, so a request to skip processing is refused, dry run or apply, and nothing is sent.
+func TestEditSnapshotImportRefusesSkipProcessingBeforeAnyWrite(t *testing.T) {
+	f := mergeZip(t)
+	routes := map[string]fwdtest.Handler{snapsPath: ready("s1")}
+	for name, apply := range map[string]string{"dry run": "", "apply": `,"apply":true`} {
+		in := `{"network_id":"n1","action":"import","definition":{"files":["` + f + `"],"skip_processing":true}` + apply + `}`
+		_, srv, err := runSkill(t, "edit-snapshot", routes, in)
+		if err == nil || !strings.Contains(err.Error(), "skip_processing") || writes(srv) != 0 {
+			t.Errorf("%s: want a refusal naming skip_processing and no write, got %v", name, err)
+		}
+	}
+}

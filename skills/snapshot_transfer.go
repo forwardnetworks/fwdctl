@@ -168,14 +168,18 @@ func snapshotImport(ctx context.Context, s session.Session, in editSnapshotInput
 		// MergeIntoLatest merges the ONE ZIP into the network's latest snapshot and creates a NEW snapshot (Forward: POST ...?action=merge): NONE, REPLACE_EXISTING or PRESERVE_EXISTING.
 		MergeIntoLatest string `json:"merge_into_latest"`
 	}
-	if err := decodeDefinition(in.Definition, &def, "files (one or more .zip paths), exclude_failed_devices, skip_processing, merge_into_latest (NONE, REPLACE_EXISTING or PRESERVE_EXISTING: merge ONE zip into the network's latest snapshot)"); err != nil {
+	if err := decodeDefinition(in.Definition, &def, "files (one or more .zip paths), exclude_failed_devices, merge_into_latest (NONE, REPLACE_EXISTING or PRESERVE_EXISTING: merge ONE zip into the network's latest snapshot)"); err != nil {
 		return result.Result{}, err
 	}
 	if len(def.Files) == 0 {
 		return result.Result{}, fmt.Errorf("%w: import needs definition.files", ErrInvalidInput)
 	}
+	// Refused rather than sent: Forward does not read the parameter the SDK sends (forward-go-sdk#54), so the upload would be processed anyway.
+	if def.SkipProcessing {
+		return result.Result{}, fmt.Errorf("%w: skip_processing cannot be sent to Forward yet, so the upload would be processed anyway; nothing was sent, leave it out", ErrInvalidInput)
+	}
 	if def.MergeIntoLatest != "" {
-		return snapshotMergeImport(ctx, s, in, def.Files, def.MergeIntoLatest, def.ExcludeFailedDevices, def.SkipProcessing)
+		return snapshotMergeImport(ctx, s, in, def.Files, def.MergeIntoLatest, def.ExcludeFailedDevices)
 	}
 	var total int64
 	for _, f := range def.Files {
@@ -190,7 +194,7 @@ func snapshotImport(ctx context.Context, s session.Session, in editSnapshotInput
 	if in.Apply {
 		mode = result.ModeApplied
 	}
-	after := map[string]any{"files": def.Files, "bytes": total, "note": in.Note, "exclude_failed_devices": def.ExcludeFailedDevices, "skip_processing": def.SkipProcessing}
+	after := map[string]any{"files": def.Files, "bytes": total, "note": in.Note, "exclude_failed_devices": def.ExcludeFailedDevices}
 	ch := result.Change{Action: "import_snapshot", Target: fmt.Sprintf("%d file(s) into network %s", len(def.Files), in.NetworkID), After: after, Reversible: true,
 		Undo: "delete the new snapshot (edit-snapshot action delete, confirm = its id)"}
 	limits := []string{"this adds a snapshot; it changes no existing one. Several files are merged into one snapshot", "the snapshot then processes in Forward: inspect-snapshots shows its state"}
@@ -227,7 +231,7 @@ func snapshotImport(ctx context.Context, s session.Session, in editSnapshotInput
 		}
 	}
 	started := time.Now()
-	snap, _, err := s.API().Snapshots.Upload(ctx, in.NetworkID, files, ports.SnapshotUploadOptions{Note: in.Note, ExcludeFailedDevices: def.ExcludeFailedDevices, SkipSnapshotProcessing: def.SkipProcessing, Timeout: -1})
+	snap, _, err := s.API().Snapshots.Upload(ctx, in.NetworkID, files, ports.SnapshotUploadOptions{Note: in.Note, ExcludeFailedDevices: def.ExcludeFailedDevices, Timeout: -1})
 	meter.Done()
 	took := time.Since(started).Round(time.Second)
 	if err != nil {
@@ -317,7 +321,7 @@ func waitForNewSnapshot(ctx context.Context, s session.Session, networkID string
 // snapshotMergeImport is import with merge_into_latest: ONE snapshot ZIP is merged with the network's latest snapshot and Forward creates a NEW snapshot (it never overwrites). With NONE Forward answers
 // 409 and creates nothing when a device is in both, naming them; with REPLACE_EXISTING the ZIP's data wins for a device in both, with PRESERVE_EXISTING the network's does (locations and tags follow). A
 // full snapshot of a workspace collides with its parent on synthetic objects (400): export only the devices the parent lacks. Source-read (SDK v0.8.59, tested with fakes), not run live.
-func snapshotMergeImport(ctx context.Context, s session.Session, in editSnapshotInput, files []string, mergeType string, excludeFailed, skipProcessing bool) (result.Result, error) {
+func snapshotMergeImport(ctx context.Context, s session.Session, in editSnapshotInput, files []string, mergeType string, excludeFailed bool) (result.Result, error) {
 	var mt domain.SnapshotMergeType
 	switch mergeType {
 	case "NONE":
@@ -332,8 +336,8 @@ func snapshotMergeImport(ctx context.Context, s session.Session, in editSnapshot
 	if len(files) != 1 {
 		return result.Result{}, fmt.Errorf("%w: merge_into_latest takes exactly ONE zip in definition.files (Forward's merge route takes one file); to combine several, import them together first", ErrInvalidInput)
 	}
-	if excludeFailed || skipProcessing {
-		return result.Result{}, fmt.Errorf("%w: exclude_failed_devices and skip_processing do not apply to merge_into_latest (the merge route has no such options)", ErrInvalidInput)
+	if excludeFailed {
+		return result.Result{}, fmt.Errorf("%w: exclude_failed_devices does not apply to merge_into_latest (the merge route has no such option)", ErrInvalidInput)
 	}
 	st, err := s.Host().Stat(files[0])
 	if err != nil || st.IsDir() {
